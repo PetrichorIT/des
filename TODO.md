@@ -33,3 +33,10 @@ To be learned:
 - Many things are Arc<T> -> must ensure that to just eq-by-content, but ptr-eq
 - Create eq-by-content first, onLoad match to appropriate instances
 - Make final state inspectable
+
+### V7 Ideas
+
+NS-3 inspired:
+- a Node as a container for all functional modules
+- if needed fmod holds custom ref types to related notes
+- declare identifiable channels (not i the gate-chain sense) to combine fmods

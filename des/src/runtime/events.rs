@@ -6,6 +6,7 @@ use crate::{
     module::{
         ModuleContext, ModuleRef, SIGNAL_MODULE_PANICED, SIGNAL_SIM_START_DONE, Signal, State, emit,
     },
+    node::{self, PtrHandler},
     runtime::{
         EventExecutionContext,
         event::{EventSink, SimLifecycle},
@@ -42,6 +43,8 @@ pub enum NetEvents {
     ModuleShutdownEvent(ModuleShutdownEvent),
     /// A notification that a module should now be restarted
     ModuleRestartEvent(ModuleRestartEvent),
+
+    NodeActviationEvent(NodeActviationEvent),
     #[cfg(feature = "async")]
     /// A async wakeup
     AsyncWakeupEvent(AsyncWakeupEvent),
@@ -55,6 +58,7 @@ impl NetEvents {
     /// Errors that may occur during the handling of the network event.
     pub fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
         match self {
+            Self::NodeActviationEvent(event) => event.handle(rt),
             Self::MessageExitingConnection(event) => event.handle(rt),
             Self::HandleMessageEvent(event) => event.handle(rt),
             Self::ChannelUnbusyNotif(event) => event.handle(rt),
@@ -65,6 +69,20 @@ impl NetEvents {
             #[cfg(feature = "async")]
             Self::AsyncWakeupEvent(event) => event.handle(rt),
         }
+    }
+}
+
+#[derive(Debug)]
+pub struct NodeActviationEvent {
+    pub handler: PtrHandler,
+    pub msg: Message,
+}
+
+impl NodeActviationEvent {
+    fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
+        node::activate();
+        self.handler.start_event_processing(self.msg)?;
+        node::deactivate().finish_non_exclusive(rt)
     }
 }
 

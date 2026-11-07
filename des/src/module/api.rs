@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{backtrace::Backtrace, sync::Arc};
 
 use super::{ModuleContext, try_with_mod_ctx};
 
@@ -27,6 +27,7 @@ use super::{ModuleContext, try_with_mod_ctx};
 #[must_use]
 #[track_caller]
 pub fn current() -> Arc<ModuleContext> {
+    println!("{}", Backtrace::capture());
     try_with_mod_ctx(Arc::clone)
         .expect("cannot retrieve current module context, no module currently in scope")
 }
