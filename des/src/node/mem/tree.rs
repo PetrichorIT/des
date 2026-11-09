@@ -3,7 +3,7 @@ use std::{collections::VecDeque, fmt::Debug, iter::once, mem};
 use super::HandlerId;
 
 #[derive(Debug)]
-pub struct AggregationTree<T> {
+pub struct HandlerTree<T> {
     root: AggregationTreeNode<T>,
 }
 
@@ -13,7 +13,7 @@ struct AggregationTreeNode<T> {
     children: Vec<(String, Box<AggregationTreeNode<T>>)>, // sort by string key
 }
 
-impl<T> AggregationTree<T> {
+impl<T> HandlerTree<T> {
     pub fn insert(&mut self, id: HandlerId, leaf: T) {
         self.root.insert(id.str.as_ref(), leaf);
     }
@@ -22,8 +22,8 @@ impl<T> AggregationTree<T> {
         self.root.find(id.str.as_ref())
     }
 
-    pub fn own(&mut self) -> AggregationTree<T> {
-        let mut swap = AggregationTree::<T>::default();
+    pub fn own(&mut self) -> HandlerTree<T> {
+        let mut swap = HandlerTree::<T>::default();
         mem::swap(&mut swap, self);
         swap
     }
@@ -123,7 +123,7 @@ impl<T> AggregationTreeNode<T> {
     }
 }
 
-impl<T> Default for AggregationTree<T> {
+impl<T> Default for HandlerTree<T> {
     fn default() -> Self {
         Self {
             root: AggregationTreeNode {
@@ -206,7 +206,7 @@ impl<T> Iterator for IntoIter<T> {
     }
 }
 
-impl<T> IntoIterator for AggregationTree<T> {
+impl<T> IntoIterator for HandlerTree<T> {
     type IntoIter = IntoIter<T>;
     type Item = (String, T);
 
@@ -219,15 +219,15 @@ impl<T> IntoIterator for AggregationTree<T> {
 
 // # From Iter
 
-impl<T> FromIterator<(String, T)> for AggregationTree<T> {
+impl<T> FromIterator<(String, T)> for HandlerTree<T> {
     fn from_iter<I: IntoIterator<Item = (String, T)>>(iter: I) -> Self {
-        let mut tree = AggregationTree::default();
+        let mut tree = HandlerTree::default();
         tree.extend(iter);
         tree
     }
 }
 
-impl<T> Extend<(String, T)> for AggregationTree<T> {
+impl<T> Extend<(String, T)> for HandlerTree<T> {
     fn extend<I: IntoIterator<Item = (String, T)>>(&mut self, iter: I) {
         for (id, leaf) in iter {
             self.root.insert(&id, leaf);

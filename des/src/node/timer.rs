@@ -1,18 +1,31 @@
-use std::{cell::Cell, collections::BinaryHeap, ptr};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BinaryHeap,
+    ptr,
+};
 
-use super::{Container, Handler, HandlerId, ProcessingCtx, Ptr, PtrHandler};
-use crate::{Error, message::Message, time::SimTime};
+use super::{Handler, HandlerId, ProcessingCtx, Ptr};
+use crate::{
+    Error,
+    message::Message,
+    node::{HandlerPtr, schedule_node_activation_with_handler},
+    time::SimTime,
+};
 
-#[derive(Debug)]
 pub struct Timers {
-    pending: BinaryHeap<TimerEntry>,
-    scheduled: Vec<ScheduledWakeup>, // reverse order
-    self_ptr: Cell<*const Container<Timers>>,
+    calling_handler: HandlerPtr,
+    timers_impl: Ptr<TimersImpl>,
+}
+
+#[derive(Debug, Default)]
+pub struct TimersImpl {
+    pending: RefCell<BinaryHeap<TimerEntry>>,
+    scheduled: RefCell<Vec<ScheduledWakeup>>, // reverse order
 }
 
 #[derive(Debug)]
 struct TimerEntry {
-    handler: PtrHandler,
+    handler: HandlerPtr,
     deadline: SimTime,
     msg: Message,
 }
@@ -23,44 +36,62 @@ struct ScheduledWakeup {
 }
 
 impl ProcessingCtx {
-    pub fn timers(&self) -> Ptr<Timers> {
-        self.originator.shared().get_object().unwrap_or_else(|| {
-            let timers = Ptr::new_attachment(Timers {
-                pending: BinaryHeap::new(),
-                scheduled: Vec::new(),
-                self_ptr: Cell::new(ptr::null_mut()),
-            });
-            timers.self_ptr.set(timers.inner);
-            timers
-        })
+    pub fn timers(&self) -> Timers {
+        Timers {
+            calling_handler: self.active(),
+            timers_impl: self.get_object().unwrap_or_else(|| {
+                let timers = Ptr::new_handler(TimersImpl::default());
+                self.attach(&timers);
+                timers
+            }),
+        }
     }
 }
 
 impl Timers {
-    pub fn schedule(&mut self, handler: PtrHandler, deadline: SimTime, msg: Message) {
-        if self.scheduled.iter().rev().all(|s| s.time > deadline) {
+    pub fn schedule(&self, msg: Message, deadline: SimTime) {
+        self.timers_impl.schedule(
+            self.calling_handler.clone(),
+            deadline,
+            msg,
+            &self.timers_impl,
+        );
+    }
+}
+
+impl TimersImpl {
+    fn schedule(&self, handler: HandlerPtr, deadline: SimTime, msg: Message, me: &Ptr<TimersImpl>) {
+        if self
+            .scheduled
+            .borrow()
+            .iter()
+            .rev()
+            .all(|s| s.time > deadline)
+        {
             let wakeup = ScheduledWakeup { time: deadline };
-            // TODO: schedule event
-            self.scheduled.push(wakeup);
+            schedule_node_activation_with_handler(Message::default(), deadline, me.untyped());
+            self.scheduled.borrow_mut().push(wakeup);
         }
-        self.pending.push(TimerEntry {
+        self.pending.borrow_mut().push(TimerEntry {
             handler,
             deadline,
             msg,
         });
     }
 
-    fn on_wakeup(&mut self, now: SimTime, mut f: impl FnMut(TimerEntry)) {
-        while let Some(l) = self.scheduled.last()
+    fn on_wakeup(&self, now: SimTime, mut f: impl FnMut(TimerEntry)) {
+        let mut scheduled = self.scheduled.borrow_mut();
+        while let Some(l) = scheduled.last()
             && l.time <= now
         {
-            self.scheduled.pop();
+            scheduled.pop();
         }
 
-        while let Some(pending) = self.pending.peek()
-            && pending.deadline <= now
+        let mut pending = self.pending.borrow_mut();
+        while let Some(p) = pending.peek()
+            && p.deadline <= now
         {
-            f(self.pending.pop().expect("illegal state"));
+            f(pending.pop().expect("illegal state"));
         }
     }
 }
@@ -85,14 +116,14 @@ impl Ord for TimerEntry {
     }
 }
 
-impl Handler for Timers {
+impl Handler for TimersImpl {
     fn id(&self) -> HandlerId {
         "core/timers".into()
     }
 
-    fn receive(&mut self, ctx: ProcessingCtx, _msg: Message) -> Result<(), Error> {
+    fn receive(&self, ctx: ProcessingCtx, _msg: Message) -> Result<(), Error> {
         self.on_wakeup(SimTime::now(), |entry| {
-            ctx.send_to(entry.handler.id(), entry.msg)
+            ctx.dispatch(entry.msg, entry.handler.id())
         });
         Ok(())
     }

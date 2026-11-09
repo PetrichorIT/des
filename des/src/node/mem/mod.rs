@@ -1,15 +1,29 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, fmt::Debug};
 
-use crate::{Error, message::Message, node::ProcessingCtx};
+use crate::{Error, message::Message};
+
+mod container;
+mod node;
+mod ptr;
+mod shared;
+mod tree;
+
+#[cfg(test)]
+mod tests;
+
+pub use node::NodePtr;
+pub use ptr::{HandlerPtr, Ptr};
+pub use shared::ProcessingCtx;
 
 pub trait Handler: 'static {
     fn id(&self) -> HandlerId;
-    fn receive(&mut self, ctx: ProcessingCtx, msg: Message) -> Result<(), Error>;
-    fn on_processing_start(&mut self) {}
-    fn on_processing_end(&mut self) {}
+    fn receive(&self, ctx: ProcessingCtx, msg: Message) -> Result<(), Error>;
+
+    // Lifecycle events
+    fn at_sim_start(&self, ctx: ProcessingCtx) {}
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
+#[derive(Default, Clone, PartialEq, Eq, Hash)]
 pub struct HandlerId {
     pub(crate) str: Cow<'static, str>,
 }
@@ -33,6 +47,12 @@ impl HandlerId {
     pub const L4: HandlerId = HandlerId {
         str: Cow::Borrowed("L4"),
     };
+}
+
+impl Debug for HandlerId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.str.as_ref().fmt(f)
+    }
 }
 
 impl From<&'static str> for HandlerId {

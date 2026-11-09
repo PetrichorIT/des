@@ -9,6 +9,7 @@ use crate::{
     ObjectPath, Sim,
     gate::{GateClusterRef, GateRef},
     module::{Cfg, ModuleRef, UnwindBehaviour},
+    node::{NodePtr, Ptr},
     processing::ProcessingStack,
     runtime::{
         IntoModuleTree, RunParameters, State, bench::Profiler, event::FutureEventSet,
@@ -388,6 +389,11 @@ impl<A> SimBuilder<A> {
         module_block.build(scoped)
     }
 
+    /// XNODE
+    pub fn xnode(&self, _path: &str) -> NodeBuilder {
+        NodeBuilder::new(self)
+    }
+
     /// Returns the contained `Sim`, ending the building phase.
     pub fn freeze(self) -> Sim<A> {
         self.build()
@@ -405,5 +411,27 @@ impl<A> Deref for SimBuilder<A> {
 impl<A> fmt::Debug for SimBuilder<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SimBuilder").finish()
+    }
+}
+
+//
+
+///
+#[derive(Debug)]
+pub struct NodeBuilder {
+    node: NodePtr,
+}
+
+impl NodeBuilder {
+    pub(crate) fn new<A>(builder: &SimBuilder<A>) -> Self {
+        let node = NodePtr::create_new();
+        builder.globals.add_xnode(node.clone());
+        NodeBuilder { node }
+    }
+
+    ///
+    pub fn attach<U: 'static>(&mut self, ptr: Ptr<U>) -> &mut Self {
+        self.node.attach(&ptr);
+        self
     }
 }

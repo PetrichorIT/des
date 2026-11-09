@@ -6,7 +6,7 @@ use crate::{
     module::{
         ModuleContext, ModuleRef, SIGNAL_MODULE_PANICED, SIGNAL_SIM_START_DONE, Signal, State, emit,
     },
-    node::{self, PtrHandler},
+    node::{self, HandlerPtr},
     runtime::{
         EventExecutionContext,
         event::{EventSink, SimLifecycle},
@@ -43,7 +43,7 @@ pub enum NetEvents {
     ModuleShutdownEvent(ModuleShutdownEvent),
     /// A notification that a module should now be restarted
     ModuleRestartEvent(ModuleRestartEvent),
-
+    /// New node activation API
     NodeActviationEvent(NodeActviationEvent),
     #[cfg(feature = "async")]
     /// A async wakeup
@@ -74,7 +74,7 @@ impl NetEvents {
 
 #[derive(Debug)]
 pub struct NodeActviationEvent {
-    pub handler: PtrHandler,
+    pub handler: HandlerPtr,
     pub msg: Message,
 }
 

@@ -3,7 +3,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::module::{Cfg, ModuleRef, Props};
+use crate::{
+    module::{Cfg, ModuleRef, Props},
+    node::NodePtr,
+};
 
 /// The global parameters about a [`Sim`] that are publicly
 /// exposed.
@@ -12,6 +15,7 @@ use crate::module::{Cfg, ModuleRef, Props};
 #[derive(Debug, Default)]
 pub struct Globals {
     pub(crate) roots: Arc<Mutex<ModuleRoots>>,
+    pub(crate) xnodes: Arc<Mutex<Vec<NodePtr>>>,
     pub(crate) cfgs: Arc<Mutex<Vec<Cfg>>>,
     pub(crate) dir: Arc<Mutex<Option<PathBuf>>>,
 }
@@ -45,6 +49,10 @@ impl Globals {
 
     pub(crate) fn add_module(&self, module: ModuleRef) {
         self.roots.lock().expect("failed").add(module);
+    }
+
+    pub(crate) fn add_xnode(&self, node: NodePtr) {
+        self.xnodes.lock().expect("failed").push(node)
     }
 
     pub(crate) fn add_cfg(&self, cfg: Cfg) {

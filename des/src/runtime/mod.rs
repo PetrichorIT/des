@@ -2,6 +2,7 @@ use crate::{
     Error, ErrorKind, Failure,
     gate::Connection,
     module::{DummyModule, MOD_CTX, ModuleContext, try_current},
+    node,
     prelude::{GateRef, Message, Module, ModuleRef, ObjectPath},
     runtime::{
         bench::Profiler, event::FutureEventSet, limit::RuntimeLimit, result::RuntimeResult,
@@ -538,7 +539,7 @@ impl IntoModuleTree for () {
 
 impl<A: SimLifecycle> Sim<A> {
     fn at_sim_start(&mut self) -> Result<(), Failure> {
-        set_hook(Box::new(panic_hook));
+        // set_hook(Box::new(panic_hook));
 
         let mods = self.roots.lock().expect("failed");
         // (2) Run network-node sim_starting stages
@@ -577,6 +578,16 @@ impl<A: SimLifecycle> Sim<A> {
                     ctx.finish(self)?;
                 }
             }
+        }
+
+        // (2.2) XNODE
+
+        let xnodes = self.xnodes.lock().expect("failed").clone();
+        for node in xnodes.iter() {
+            node::activate();
+            node.at_sim_start();
+            let ctx = node::deactivate();
+            ctx.finish_non_exclusive(self)?;
         }
 
         A::at_sim_start(self)?;

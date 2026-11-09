@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use crate::{
     message::Message,
-    node::PtrHandler,
+    node::{HandlerPtr, NodePtr, ProcessingCtx},
     runtime::{EventExecutionContext, NetEvents, NodeActviationEvent},
     time::SimTime,
 };
@@ -18,16 +18,23 @@ pub fn deactivate() -> EventExecutionContext {
     NODE_CTX.clone()
 }
 
+pub fn ctx() -> ProcessingCtx {
+    NodePtr::currently_active()
+        .expect("no node")
+        .active_ctx()
+        .expect("no ctx")
+}
+
 pub fn schedule_node_activation(msg: Message, time: SimTime) {
     schedule_node_activation_with_handler(
         msg,
         time,
-        PtrHandler::current().expect("must be current"),
+        HandlerPtr::currently_active().expect("must be current"),
     );
 }
 
-pub fn schedule_node_activation_with_handler(msg: Message, time: SimTime, handler: PtrHandler) {
-    println!("scheduled {time} {:?}", handler.dyn_ptr);
+pub fn schedule_node_activation_with_handler(msg: Message, time: SimTime, handler: HandlerPtr) {
+    println!("scheduled {time} {:?}", handler);
     NODE_CTX.schedule_event(
         NetEvents::NodeActviationEvent(NodeActviationEvent { handler, msg }),
         time,
