@@ -1,6 +1,9 @@
 use std::{borrow::Cow, fmt::Debug};
 
-use crate::{Error, message::Message};
+use crate::{
+    Error,
+    message::{Message, MessageBody},
+};
 
 mod container;
 mod node;
@@ -18,6 +21,10 @@ pub use shared::ProcessingCtx;
 pub trait Handler: 'static {
     fn id(&self) -> HandlerId;
     fn receive(&self, ctx: ProcessingCtx, msg: Message) -> Result<(), Error>;
+
+    fn on_timeout(&self, ctx: ProcessingCtx, token: Message) {
+        let _ = drop((ctx, token));
+    }
 
     // Lifecycle events
     fn at_sim_start(&self, ctx: ProcessingCtx) {}
@@ -47,6 +54,10 @@ impl HandlerId {
     pub const L4: HandlerId = HandlerId {
         str: Cow::Borrowed("L4"),
     };
+
+    pub fn push_str(&mut self, s: &str) {
+        self.str.to_mut().push_str(s);
+    }
 }
 
 impl Debug for HandlerId {
@@ -55,10 +66,16 @@ impl Debug for HandlerId {
     }
 }
 
-impl From<&'static str> for HandlerId {
-    fn from(value: &'static str) -> Self {
+impl From<&str> for HandlerId {
+    fn from(value: &str) -> Self {
         HandlerId {
-            str: Cow::Borrowed(value),
+            str: Cow::Owned(value.to_string()),
         }
+    }
+}
+
+impl MessageBody for HandlerId {
+    fn byte_len(&self) -> usize {
+        0
     }
 }

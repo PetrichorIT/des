@@ -1,12 +1,14 @@
 use std::{
     any::{TypeId, type_name},
     collections::VecDeque,
+    fmt::Debug,
+    mem,
     ops::Deref,
     ptr,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use crate::{Error, message::Message, node::mem::node::NodePtr};
+use crate::{Error, ObjectPath, message::Message, node::mem::node::NodePtr};
 
 use super::{
     Handler, HandlerId,
@@ -15,12 +17,18 @@ use super::{
     tree::HandlerTree,
 };
 
-pub struct Shared {
+pub(crate) struct Shared {
+    // # Memory managment
     cnt: AtomicUsize,
     objects: Vec<ObjectRef>,
     tree: HandlerTree<HandlerRef>,
-    proc: ProcessingSourceCtx,
     sticky: AtomicUsize, // whether there are some non-updateable ptrs to this shared
+
+    // # Node information
+    path: ObjectPath,
+
+    // # Event execution
+    proc: ProcessingSourceCtx,
 }
 
 pub(super) struct ObjectRef {
@@ -32,7 +40,7 @@ pub(super) struct ObjectRef {
 
 pub(super) struct HandlerRef {
     pub(super) id: TypeId,
-    pub(super) type_name: &'static str,
+    type_name: &'static str,
     pub(super) ptr: *const Container<()>,
     pub(super) dyn_ptr: *mut dyn Handler,
 }
@@ -47,6 +55,7 @@ struct ProcessingSourceCtx {
 struct Activation {
     handler: HandlerPtr,
     initiator: HandlerId,
+    call_signature: HandlerId,
     typ: ActivationType,
 }
 
@@ -63,9 +72,18 @@ impl Shared {
             cnt: AtomicUsize::new(0),
             objects: Vec::new(),
             tree: HandlerTree::default(),
-            proc: ProcessingSourceCtx::default(),
             sticky: AtomicUsize::new(0),
+            path: ObjectPath::default(),
+            proc: ProcessingSourceCtx::default(),
         })
+    }
+
+    pub fn path(&self) -> ObjectPath {
+        self.path.clone()
+    }
+
+    pub fn set_path(&mut self, path: ObjectPath) {
+        self.path = path
     }
 
     pub fn register_object<T: 'static>(&mut self, inner: &mut Box<Container<T>>) {
@@ -160,7 +178,49 @@ impl Shared {
         }
     }
 
-    fn check_integrity(&self) {}
+    fn check_integrity(&self) {
+        // The following invariants must be true:
+        // 1. All objects in self.objects must point to this coordinator
+        // 2. All handlers in the tree must be in self.objects
+        // 3. The sum of all ocnt in Container<T> must add up to cnt-sticky
+        // 4. TypeIDs of containers must match the group entires
+
+        let self_as_ptr = (self as *const Shared).cast_mut();
+        let objcnt_sum: usize = self
+            .objects
+            .iter()
+            .map(|object| {
+                let container = object.container_header();
+                assert_eq!(
+                    container.shared, self_as_ptr,
+                    "ill-formated group: different group ptr's"
+                );
+                assert_eq!(
+                    container.type_id, object.id,
+                    "ill-formated container: type-id mismatch"
+                );
+                container.ocnt.load(Ordering::SeqCst)
+            })
+            .sum();
+
+        let noderef_cnt = self.sticky.load(Ordering::SeqCst);
+        let group_cnt = self.cnt.load(Ordering::SeqCst);
+        assert_eq!(
+            objcnt_sum + noderef_cnt,
+            group_cnt,
+            "ill-formated group: cnt mismatch"
+        );
+
+        self.tree.iter().for_each(|leaf| {
+            assert_eq!(
+                self.objects
+                    .iter()
+                    .find(|e| e.id == leaf.id)
+                    .map(|e| e.ptr.cast_const()),
+                Some(leaf.ptr)
+            );
+        });
+    }
 
     fn next(&mut self) -> Option<(HandlerId, HandlerId, Message)> {
         self.proc.pending.pop_front()
@@ -175,6 +235,26 @@ impl Shared {
     }
 }
 
+impl ObjectRef {
+    fn container_header(&self) -> &Container<()> {
+        // SAFETY:
+        // As the containers are own by the group, the ptr is valid
+        // As container is treated as Pinned, ptr remains valid, event if there are *mut C
+        // There is no sub-dereffing
+        unsafe { &*self.ptr }
+    }
+}
+
+impl HandlerRef {
+    fn container_header(&self) -> &Container<()> {
+        // SAFETY:
+        // As the containers are own by the group, the ptr is valid
+        // As container is treated as Pinned, ptr remains valid, event if there are *mut C
+        // There is no sub-dereffing
+        unsafe { &*self.ptr }
+    }
+}
+
 impl Drop for Shared {
     fn drop(&mut self) {
         for oref in self.objects.drain(..) {
@@ -183,11 +263,88 @@ impl Drop for Shared {
     }
 }
 
-// TODO: event processing in shared
+//
+// # Debugging
+//
+
+impl Shared {
+    pub fn fmt(&self) -> Fmt<'_> {
+        Fmt { s: self }
+    }
+}
+
+struct Fmt<'a> {
+    s: &'a Shared,
+}
+
+struct FmtObject<'a> {
+    o: &'a ObjectRef,
+}
+
+struct FmtLeaf<'a> {
+    l: &'a HandlerRef,
+}
+
+impl Debug for Fmt<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Group")
+            .field("path", &self.s.path)
+            .field("cnt", &self.s.cnt)
+            .field("sticky", &self.s.sticky)
+            .field(
+                "objects",
+                &self
+                    .s
+                    .objects
+                    .iter()
+                    .map(|o| FmtObject { o })
+                    .collect::<Vec<_>>(),
+            )
+            .field(
+                "tree",
+                &self
+                    .s
+                    .tree
+                    .iter()
+                    .map(|l| FmtLeaf { l })
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+impl Debug for FmtObject<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} ({:?} @ {:?})",
+            self.o.type_name,
+            self.o.container_header().ocnt,
+            self.o.ptr
+        )
+    }
+}
+
+impl Debug for FmtLeaf<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} ({:?} @ {:?})",
+            self.l.type_name,
+            self.l.container_header().ocnt,
+            self.l.ptr
+        )
+    }
+}
+
+//
+// # Event processing
+//
 
 #[derive(Clone)]
 pub struct ProcessingCtx {
     src: HandlerId,
+    call_signature: HandlerId,
     active: HandlerPtr,
 }
 
@@ -195,12 +352,17 @@ impl ProcessingCtx {
     pub(crate) fn from_activation(act: &Activation) -> Self {
         ProcessingCtx {
             src: act.initiator.clone(),
+            call_signature: act.call_signature.clone(),
             active: act.handler.clone(),
         }
     }
 
     pub fn src(&self) -> HandlerId {
         self.src.clone()
+    }
+
+    pub fn call_signature(&self) -> HandlerId {
+        self.call_signature.clone()
     }
 
     pub fn active(&self) -> HandlerPtr {
@@ -215,6 +377,17 @@ impl ProcessingCtx {
     pub fn dispatch(&self, msg: Message, to: HandlerId) {
         let queue = &mut self.active.container_header().shared_mut().proc.pending;
         queue.push_back((self.active().id(), to, msg));
+    }
+
+    pub fn with_harness<R>(
+        &self,
+        id: HandlerId,
+        f: impl FnOnce(ProcessingCtx, HandlerPtr) -> R,
+    ) -> R {
+        self.active()
+            .container_header()
+            .shared_mut()
+            .with_harness(id, f)
     }
 }
 
@@ -238,6 +411,7 @@ impl Shared {
             let act = Activation {
                 handler: handler.clone(),
                 initiator: handler.id(),
+                call_signature: handler.id(),
                 typ: ActivationType::Lifecycle,
             };
 
@@ -258,11 +432,12 @@ impl Shared {
         NodePtr::set_currently_active(Some(NodePtr::from_raw(self)));
 
         while let Some((src, dst, msg)) = self.next() {
-            println!("proc({src:?}, {dst:?}, ...)");
+            println!("{}: proc({src:?}, {dst:?}, ...)", self.path);
             let handler = self.find(&dst).unwrap();
             let act = Activation {
                 handler: handler.clone(),
                 initiator: src.clone(),
+                call_signature: dst,
                 typ: ActivationType::Dispatch,
             };
 
@@ -274,6 +449,36 @@ impl Shared {
 
         NodePtr::set_currently_active(None);
         Ok(())
+    }
+
+    pub fn with_harness<R>(
+        &mut self,
+        id: HandlerId,
+        f: impl FnOnce(ProcessingCtx, HandlerPtr) -> R,
+    ) -> R {
+        let Some(handler) = self.find(&id) else {
+            todo!()
+        };
+
+        let act = Activation {
+            initiator: self
+                .proc
+                .activation
+                .as_ref()
+                .map_or(HandlerId::NULL, |a| a.call_signature.clone()),
+            handler: handler.clone(),
+            call_signature: id,
+            typ: ActivationType::DirectCall,
+        };
+        let ctx = ProcessingCtx::from_activation(&act);
+
+        let mut swap = Some(act);
+        mem::swap(&mut swap, &mut self.proc.activation);
+
+        let r = f(ctx, handler);
+
+        self.proc.activation = swap;
+        r
     }
 
     fn find(&self, id: &HandlerId) -> Option<HandlerPtr> {

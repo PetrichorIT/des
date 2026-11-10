@@ -208,6 +208,10 @@ impl HandlerPtr {
         self.container_header().get_object()
     }
 
+    pub fn node(&self) -> NodePtr {
+        NodePtr::from_raw(self.container_header().shared)
+    }
+
     pub fn typed<T: Handler>(&self) -> Option<Ptr<T>> {
         Container::upcast(self.container).map(|container| Ptr { container })
     }

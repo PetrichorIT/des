@@ -34,16 +34,7 @@
 // Activation Cycle - or could application logic be call(receive) to solve this issue
 // Applications - just another attachment?
 
-use std::{
-    any::{TypeId, type_name},
-    collections::VecDeque,
-    fmt::Debug,
-    ops::Deref,
-    ptr::null_mut,
-    sync::atomic::{AtomicUsize, Ordering},
-};
-
-use crate::{Error, message::Message};
+pub mod p2p;
 
 mod api;
 mod gate;
@@ -56,50 +47,3 @@ pub use mem::*;
 
 #[cfg(test)]
 mod tests;
-
-// # New architecture
-
-// #[derive(Clone)]
-// pub struct ProcessingCtx {
-//     src: HandlerId,
-//     me: HandlerId,
-//     pub originator: PtrHandler,
-//     active: PtrHandler,
-// }
-//
-// impl ProcessingCtx {
-//     pub fn src(&self) -> HandlerId {
-//         self.src.clone()
-//     }
-//
-//     //     pub fn call(&self, id: HandlerId, msg: Message) -> Result<(), Error> {
-//     //         let Some(this) = self.find(&id) else {
-//     //             panic!("wrong id")
-//     //         };
-//     //
-//     //         let ctx = ProcessingCtx {
-//     //             src: self.me.clone(),
-//     //             me: id,
-//     //             ptr: self.ptr.clone(),
-//     //         }; // TODO: bind together
-//     //         this.leaf().receive(ctx, msg)
-//     //     }
-//
-//     pub fn send_to(&self, id: HandlerId, msg: Message) {
-//         self.originator
-//             .shared()
-//             .proc
-//             .pending
-//             .push_back((self.me.clone(), id, msg));
-//     }
-//
-//     pub fn get_object<U: 'static>(&self) -> Option<Ptr<U>> {
-//         self.originator.shared().get_object::<U>()
-//     }
-// }
-//
-// unsafe impl<T> Send for Ptr<T> {}
-// unsafe impl<T> Sync for Ptr<T> {}
-//
-// unsafe impl Send for PtrHandler {}
-// unsafe impl Sync for PtrHandler {}

@@ -390,8 +390,8 @@ impl<A> SimBuilder<A> {
     }
 
     /// XNODE
-    pub fn xnode(&self, _path: &str) -> NodeBuilder {
-        NodeBuilder::new(self)
+    pub fn xnode(&self, path: impl Into<ObjectPath>) -> NodeBuilder {
+        NodeBuilder::new(path.into(), self)
     }
 
     /// Returns the contained `Sim`, ending the building phase.
@@ -423,14 +423,15 @@ pub struct NodeBuilder {
 }
 
 impl NodeBuilder {
-    pub(crate) fn new<A>(builder: &SimBuilder<A>) -> Self {
+    pub(crate) fn new<A>(name: ObjectPath, builder: &SimBuilder<A>) -> Self {
         let node = NodePtr::create_new();
+        node.set_name(name);
         builder.globals.add_xnode(node.clone());
         NodeBuilder { node }
     }
 
     ///
-    pub fn attach<U: 'static>(&mut self, ptr: Ptr<U>) -> &mut Self {
+    pub fn attach<U: 'static>(self, ptr: Ptr<U>) -> Self {
         self.node.attach(&ptr);
         self
     }

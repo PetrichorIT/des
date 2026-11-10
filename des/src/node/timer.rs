@@ -12,6 +12,11 @@ use crate::{
     time::SimTime,
 };
 
+// pub trait TimerCallback {
+//     type Token;
+//     fn on_timeout(&self, token: Self::Token);
+// }
+
 pub struct Timers {
     calling_handler: HandlerPtr,
     timers_impl: Ptr<TimersImpl>,
@@ -50,12 +55,12 @@ impl ProcessingCtx {
 
 impl Timers {
     pub fn schedule(&self, msg: Message, deadline: SimTime) {
-        self.timers_impl.schedule(
-            self.calling_handler.clone(),
-            deadline,
-            msg,
-            &self.timers_impl,
-        );
+        self.schedule_for(msg, deadline, self.calling_handler.clone());
+    }
+
+    pub fn schedule_for(&self, msg: Message, deadline: SimTime, handler: HandlerPtr) {
+        self.timers_impl
+            .schedule(handler, deadline, msg, &self.timers_impl);
     }
 }
 
@@ -69,6 +74,7 @@ impl TimersImpl {
             .all(|s| s.time > deadline)
         {
             let wakeup = ScheduledWakeup { time: deadline };
+            tracing::info!(target: "core/timer", "scheduled wakeup for {deadline:?}");
             schedule_node_activation_with_handler(Message::default(), deadline, me.untyped());
             self.scheduled.borrow_mut().push(wakeup);
         }
@@ -80,18 +86,27 @@ impl TimersImpl {
     }
 
     fn on_wakeup(&self, now: SimTime, mut f: impl FnMut(TimerEntry)) {
+        tracing::info!(target: "core/timer", "wakeup at {now:?}");
         let mut scheduled = self.scheduled.borrow_mut();
         while let Some(l) = scheduled.last()
             && l.time <= now
         {
             scheduled.pop();
         }
+        drop(scheduled);
 
-        let mut pending = self.pending.borrow_mut();
-        while let Some(p) = pending.peek()
-            && p.deadline <= now
-        {
-            f(pending.pop().expect("illegal state"));
+        while let Some(p) = {
+            let mut pending = self.pending.borrow_mut();
+            let p = pending.pop();
+            drop(pending); // Drop the guard
+            p
+        } {
+            if p.deadline > now {
+                self.pending.borrow_mut().push(p);
+                break;
+            }
+
+            f(p);
         }
     }
 }
@@ -123,7 +138,9 @@ impl Handler for TimersImpl {
 
     fn receive(&self, ctx: ProcessingCtx, _msg: Message) -> Result<(), Error> {
         self.on_wakeup(SimTime::now(), |entry| {
-            ctx.dispatch(entry.msg, entry.handler.id())
+            ctx.with_harness(entry.handler.id(), |ctx, handler| {
+                handler.on_timeout(ctx, entry.msg)
+            })
         });
         Ok(())
     }

@@ -18,6 +18,10 @@ pub fn deactivate() -> EventExecutionContext {
     NODE_CTX.clone()
 }
 
+pub fn current() -> NodePtr {
+    NodePtr::currently_active().expect("no node")
+}
+
 pub fn ctx() -> ProcessingCtx {
     NodePtr::currently_active()
         .expect("no node")
@@ -34,7 +38,7 @@ pub fn schedule_node_activation(msg: Message, time: SimTime) {
 }
 
 pub fn schedule_node_activation_with_handler(msg: Message, time: SimTime, handler: HandlerPtr) {
-    println!("scheduled {time} {:?}", handler);
+    tracing::trace!(target: "core", "scheduled {time} {:?}", handler);
     NODE_CTX.schedule_event(
         NetEvents::NodeActviationEvent(NodeActviationEvent { handler, msg }),
         time,
