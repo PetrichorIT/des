@@ -8,8 +8,8 @@ use serde_norway::{Value, from_str};
 use crate::{
     ObjectPath, Sim,
     gate::{GateClusterRef, GateRef},
-    module::{Cfg, ModuleRef, UnwindBehaviour},
-    node::{NodePtr, Ptr},
+    module::{Cfg, ModuleRef, Props, UnwindBehaviour},
+    node::{Handler, HandlerId, NodePtr, Ptr},
     processing::ProcessingStack,
     runtime::{
         IntoModuleTree, RunParameters, State, bench::Profiler, event::FutureEventSet,
@@ -424,15 +424,27 @@ pub struct NodeBuilder {
 
 impl NodeBuilder {
     pub(crate) fn new<A>(name: ObjectPath, builder: &SimBuilder<A>) -> Self {
-        let node = NodePtr::create_new();
+        let node = NodePtr::create();
+
+        let mut props = Props::default();
+        let path_parts = name.as_str().split('.').collect::<Vec<_>>();
+        builder.globals.capture_for(&path_parts, &mut props);
+
         node.set_name(name);
+        node.set_props(props);
         builder.globals.add_xnode(node.clone());
         NodeBuilder { node }
     }
 
-    ///
-    pub fn attach<U: 'static>(self, ptr: Ptr<U>) -> Self {
+    /// Attaches a handler
+    pub fn attach<U: Handler>(self, id: impl Into<HandlerId>, ptr: Ptr<U>) -> Self {
         self.node.attach(&ptr);
+        ptr.register_as_handler(id.into());
         self
+    }
+
+    /// Attaches a non-handler
+    pub fn provide<U: 'static>(self, object: &Ptr<U>) {
+        self.node.attach(&object);
     }
 }

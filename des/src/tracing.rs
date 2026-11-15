@@ -1,5 +1,5 @@
 //! Alternative tracing impl
-use crate::{module::try_current, prelude::SimTime};
+use crate::{module::try_current, node, prelude::SimTime};
 use nu_ansi_term::{Color, Style};
 use tracing::{Level, Subscriber, dispatcher};
 use tracing_error::ErrorLayer;
@@ -89,6 +89,11 @@ where
                 write!(writer, "{} ", meta.level().as_str())?;
             }
             maybe_ansi!(style, ansi, writer: "{} ", scope)?;
+        } else if let Some(node) = node::try_current() {
+            if !ansi {
+                write!(writer, "{} ", meta.level().as_str())?;
+            }
+            maybe_ansi!(style, ansi, writer: "{} ", node.path())?;
         } else {
             maybe_ansi!(style, ansi, writer: "{} ", meta.level().as_str())?;
         }

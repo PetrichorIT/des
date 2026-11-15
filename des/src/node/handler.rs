@@ -1,0 +1,68 @@
+use std::{borrow::Cow, fmt::Debug};
+
+use crate::{
+    Error,
+    message::{Message, MessageBody},
+    node::ProcessingCtx,
+};
+
+/// A handler that can receive messages from internal and external sources
+pub trait Handler: 'static {
+    /// This function is called for each message dispatched to the handler.
+    /// This includes:
+    /// - internal messages dispatched by other handlers of the same node (via `dispatch`)
+    /// - external message from other nodes
+    /// - self-message
+    fn receive(&self, ctx: ProcessingCtx, msg: Message) -> Result<(), Error>;
+
+    // Lifecycle events
+
+    /// A function that is called on node startup
+    fn at_sim_start(&self, ctx: ProcessingCtx) {
+        let _ = ctx;
+    }
+}
+
+/// A handler ID to register a handler in the fabric of a node
+#[derive(Default, Clone, PartialEq, Eq, Hash)]
+pub struct HandlerId {
+    pub(crate) str: Cow<'static, str>,
+}
+
+impl AsRef<str> for HandlerId {
+    fn as_ref(&self) -> &str {
+        self.str.as_ref()
+    }
+}
+
+impl HandlerId {
+    /// An empty handler ID
+    pub const NULL: HandlerId = HandlerId {
+        str: Cow::Borrowed(""),
+    };
+
+    /// Adds a `&str` to the ID.
+    pub fn push_str(&mut self, s: &str) {
+        self.str.to_mut().push_str(s);
+    }
+}
+
+impl Debug for HandlerId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.str.as_ref().fmt(f)
+    }
+}
+
+impl From<&str> for HandlerId {
+    fn from(value: &str) -> Self {
+        HandlerId {
+            str: Cow::Owned(value.to_string()),
+        }
+    }
+}
+
+impl MessageBody for HandlerId {
+    fn byte_len(&self) -> usize {
+        0
+    }
+}

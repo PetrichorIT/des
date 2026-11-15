@@ -1,15 +1,9 @@
-use crate::{Error, message::Message};
-
-use super::{Handler, HandlerId, Ptr};
-
-struct MyString(String);
-struct MyI32(i32);
-struct MyBool(bool);
+use super::Ptr;
 
 #[test]
 fn aggregation_1_and_1() {
-    let a = Ptr::new(MyString("ABC".to_string()));
-    let b = Ptr::new(MyI32(123));
+    let a = Ptr::new("ABC".to_string());
+    let b = Ptr::new(123);
 
     a.attach(&b);
     assert!(Ptr::same_node(&a, &b));
@@ -17,9 +11,9 @@ fn aggregation_1_and_1() {
 
 #[test]
 fn aggregation_group() {
-    let a = Ptr::new(MyString("ABC".to_string()));
-    let b = Ptr::new(MyI32(123));
-    let c = Ptr::new(MyBool(true));
+    let a = Ptr::new("ABC".to_string());
+    let b = Ptr::new(123);
+    let c = Ptr::new(true);
 
     a.attach(&b);
     a.attach(&c); // (2) + (1)
@@ -27,9 +21,9 @@ fn aggregation_group() {
     assert!(Ptr::same_node(&a, &c));
     assert!(Ptr::same_node(&c, &b));
 
-    let a = Ptr::new(MyString("ABC".to_string()));
-    let b = Ptr::new(MyI32(123));
-    let c = Ptr::new(MyBool(true));
+    let a = Ptr::new("ABC".to_string());
+    let b = Ptr::new(123);
+    let c = Ptr::new(true);
 
     a.attach(&b);
     c.attach(&a); // (1) + (2)
@@ -84,11 +78,11 @@ fn unsymmertric() {
 
 #[test]
 fn get_object() {
-    let a = Ptr::new(MyString("ABC".to_string()));
-    let b = Ptr::new(MyI32(123));
+    let a = Ptr::new("ABC".to_string());
+    let b = Ptr::new(123);
 
     a.attach(&b);
 
-    let a2 = b.get_object::<MyString>().expect("could not be retrieved");
+    let a2 = b.get_object::<String>().expect("could not be retrieved");
     assert!(Ptr::ptr_eq(&a2, &a));
 }

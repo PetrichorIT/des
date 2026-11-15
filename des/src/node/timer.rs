@@ -1,27 +1,37 @@
-use std::{
-    cell::{Cell, RefCell},
-    collections::BinaryHeap,
-    ptr,
-};
+use std::{borrow::Cow, cell::RefCell, collections::BinaryHeap};
 
-use super::{Handler, HandlerId, ProcessingCtx, Ptr};
+use super::{Handler, ProcessingCtx, Ptr};
 use crate::{
     Error,
     message::Message,
-    node::{HandlerPtr, schedule_node_activation_with_handler},
+    node::{HandlerId, PtrDyn, schedule_node_activation_with_handler},
     time::SimTime,
 };
 
-// pub trait TimerCallback {
-//     type Token;
-//     fn on_timeout(&self, token: Self::Token);
-// }
+/// A subtrait of `Handler` that adds a API for Timers.
+///
+/// Timers on a node should be managed by the `TimersImpl` handler.
+/// All handlers that want to utilize these timers may implement this trait
+/// and schedule timers using the `ProcessingCtx::timers::<Self>` API.
+pub trait TimerCallback: Handler {
+    /// A callback function that is called for every expired timer.
+    fn on_timeout(&self, ctx: ProcessingCtx, token: Message);
+}
 
+/// A handle to the shared Timers
+#[derive(Debug)]
 pub struct Timers {
-    calling_handler: HandlerPtr,
+    handler: PtrDyn<dyn TimerCallback>,
+    handler_id: HandlerId,
     timers_impl: Ptr<TimersImpl>,
 }
 
+/// The common mount ID of the timers.
+pub const TIMERS_ID: HandlerId = HandlerId {
+    str: Cow::Borrowed("core/timer"),
+};
+
+/// The common timers handler
 #[derive(Debug, Default)]
 pub struct TimersImpl {
     pending: RefCell<BinaryHeap<TimerEntry>>,
@@ -30,7 +40,8 @@ pub struct TimersImpl {
 
 #[derive(Debug)]
 struct TimerEntry {
-    handler: HandlerPtr,
+    handler: PtrDyn<dyn TimerCallback>,
+    handler_id: HandlerId,
     deadline: SimTime,
     msg: Message,
 }
@@ -41,12 +52,40 @@ struct ScheduledWakeup {
 }
 
 impl ProcessingCtx {
-    pub fn timers(&self) -> Timers {
+    /// Retrieves a handle to the timers functionality.
+    ///
+    /// Must be provided with a callback type `T` that should equal the
+    /// type of the currently active node.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use des::prelude::*;
+    /// # use des::node::timer::TimerCallback;
+    /// struct MyHandler;
+    ///
+    /// impl Handler for MyHandler {
+    ///     fn receive(&self, ctx: ProcessingCtx, msg: Message) -> Result<(), des::Error>{
+    ///         // ...
+    ///         ctx.timers::<Self>().schedule(msg, SimTime::now() + 1.0);
+    /// # Ok(())
+    ///     }
+    /// }
+    ///
+    /// impl TimerCallback for MyHandler {
+    ///     fn on_timeout(&self, ctx: ProcessingCtx, token: Message) {
+    ///         // ...
+    ///     }
+    /// }
+    /// ```
+    pub fn timers<T: TimerCallback>(&self) -> Timers {
         Timers {
-            calling_handler: self.active(),
+            handler: self.active().recast::<T, dyn TimerCallback>(|v| v).unwrap(),
+            handler_id: self.node().active_ctx().unwrap().call_signature(),
             timers_impl: self.get_object().unwrap_or_else(|| {
-                let timers = Ptr::new_handler(TimersImpl::default());
+                let timers = Ptr::new(TimersImpl::default());
                 self.attach(&timers);
+                timers.register_as_handler("core/timers".into());
                 timers
             }),
         }
@@ -54,18 +93,33 @@ impl ProcessingCtx {
 }
 
 impl Timers {
+    /// Schedules a wakeup with the message as the contained identifer.
     pub fn schedule(&self, msg: Message, deadline: SimTime) {
-        self.schedule_for(msg, deadline, self.calling_handler.clone());
+        self.schedule_for(msg, deadline, self.handler.clone(), self.handler_id.clone());
     }
 
-    pub fn schedule_for(&self, msg: Message, deadline: SimTime, handler: HandlerPtr) {
+    /// Schedules a wakeup for a specifc handler, with the message as the contained identifer.
+    pub fn schedule_for(
+        &self,
+        msg: Message,
+        deadline: SimTime,
+        handler: PtrDyn<dyn TimerCallback>,
+        handler_id: HandlerId,
+    ) {
         self.timers_impl
-            .schedule(handler, deadline, msg, &self.timers_impl);
+            .schedule(handler, handler_id, deadline, msg, &self.timers_impl);
     }
 }
 
 impl TimersImpl {
-    fn schedule(&self, handler: HandlerPtr, deadline: SimTime, msg: Message, me: &Ptr<TimersImpl>) {
+    fn schedule(
+        &self,
+        handler: PtrDyn<dyn TimerCallback>,
+        handler_id: HandlerId,
+        deadline: SimTime,
+        msg: Message,
+        me: &Ptr<TimersImpl>,
+    ) {
         if self
             .scheduled
             .borrow()
@@ -75,11 +129,12 @@ impl TimersImpl {
         {
             let wakeup = ScheduledWakeup { time: deadline };
             tracing::info!(target: "core/timer", "scheduled wakeup for {deadline:?}");
-            schedule_node_activation_with_handler(Message::default(), deadline, me.untyped());
+            schedule_node_activation_with_handler(Message::default(), deadline, me.as_handler());
             self.scheduled.borrow_mut().push(wakeup);
         }
         self.pending.borrow_mut().push(TimerEntry {
             handler,
+            handler_id,
             deadline,
             msg,
         });
@@ -132,15 +187,13 @@ impl Ord for TimerEntry {
 }
 
 impl Handler for TimersImpl {
-    fn id(&self) -> HandlerId {
-        "core/timers".into()
-    }
-
     fn receive(&self, ctx: ProcessingCtx, _msg: Message) -> Result<(), Error> {
         self.on_wakeup(SimTime::now(), |entry| {
-            ctx.with_harness(entry.handler.id(), |ctx, handler| {
-                handler.on_timeout(ctx, entry.msg)
-            })
+            ctx.with_harness_raw(
+                entry.handler_id.clone(),
+                entry.handler.downcast::<dyn Handler>(|v| v),
+                |ctx, _| entry.handler.on_timeout(ctx, entry.msg),
+            )
         });
         Ok(())
     }

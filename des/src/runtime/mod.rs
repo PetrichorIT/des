@@ -539,7 +539,7 @@ impl IntoModuleTree for () {
 
 impl<A: SimLifecycle> Sim<A> {
     fn at_sim_start(&mut self) -> Result<(), Failure> {
-        // set_hook(Box::new(panic_hook));
+        set_hook(Box::new(panic_hook));
 
         let mods = self.roots.lock().expect("failed");
         // (2) Run network-node sim_starting stages

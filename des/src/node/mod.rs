@@ -34,16 +34,15 @@
 // Activation Cycle - or could application logic be call(receive) to solve this issue
 // Applications - just another attachment?
 
-pub mod p2p;
-
 mod api;
-mod gate;
+mod handler;
 mod mem;
-mod timer;
 
-pub use api::*;
-pub use gate::*;
-pub use mem::*;
+pub mod timer;
+
+pub use self::api::*;
+pub use self::handler::*;
+pub use self::mem::*;
 
 #[cfg(test)]
 mod tests;

@@ -1,16 +1,11 @@
-use std::task::ready;
-
 use crate::node::{Handler, Ptr};
 
 struct MyHandler;
 impl Handler for MyHandler {
-    fn id(&self) -> super::HandlerId {
-        "my/handler".into()
-    }
     fn receive(
         &self,
-        ctx: super::ProcessingCtx,
-        msg: crate::prelude::Message,
+        _: super::ProcessingCtx,
+        _: crate::prelude::Message,
     ) -> Result<(), crate::Error> {
         Ok(())
     }
@@ -18,6 +13,12 @@ impl Handler for MyHandler {
 
 #[test]
 fn lazy_handler_registration_at_untyping() {
+    // crate::tracing::init();
+
     let ptr = Ptr::new(MyHandler);
-    let untyped = ptr.untyped();
+    tracing::info!("preg");
+    ptr.register_as_handler("app".into());
+    tracing::info!("reg");
+    let untyped = ptr.as_handler();
+    drop(untyped)
 }

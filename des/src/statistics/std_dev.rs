@@ -1,7 +1,6 @@
 //! Standard deviation
 
 use serde::Serialize;
-use std::f64;
 
 use crate::module::PropType;
 

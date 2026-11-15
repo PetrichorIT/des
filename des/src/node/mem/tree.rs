@@ -1,9 +1,9 @@
 use std::{collections::VecDeque, fmt::Debug, iter::once, mem};
 
-use super::HandlerId;
+use super::super::HandlerId;
 
 #[derive(Debug)]
-pub struct HandlerTree<T> {
+pub(super) struct HandlerTree<T> {
     root: AggregationTreeNode<T>,
 }
 
@@ -14,29 +14,23 @@ struct AggregationTreeNode<T> {
 }
 
 impl<T> HandlerTree<T> {
-    pub fn insert(&mut self, id: HandlerId, leaf: T) {
+    pub(super) fn insert(&mut self, id: HandlerId, leaf: T) {
         self.root.insert(id.str.as_ref(), leaf);
     }
 
-    pub fn find(&self, id: &HandlerId) -> Option<&T> {
+    pub(super) fn find(&self, id: &HandlerId) -> Option<&T> {
         self.root.find(id.str.as_ref())
     }
 
-    pub fn own(&mut self) -> HandlerTree<T> {
+    pub(super) fn own(&mut self) -> HandlerTree<T> {
         let mut swap = HandlerTree::<T>::default();
         mem::swap(&mut swap, self);
         swap
     }
 
-    pub fn iter(&self) -> Iter<'_, T> {
+    pub(super) fn iter(&self) -> Iter<'_, T> {
         Iter {
             pending: VecDeque::from_iter(once(&self.root)),
-        }
-    }
-
-    pub fn iter_mut(&mut self) -> IterMut<'_, T> {
-        IterMut {
-            pending: VecDeque::from_iter(once(&mut self.root)),
         }
     }
 }
@@ -145,7 +139,7 @@ impl<T: Debug> Debug for AggregationTreeNode<T> {
 
 // # Iter
 
-pub struct Iter<'a, T> {
+pub(super) struct Iter<'a, T> {
     pending: VecDeque<&'a AggregationTreeNode<T>>,
 }
 
@@ -163,28 +157,9 @@ impl<'a, T> Iterator for Iter<'a, T> {
     }
 }
 
-pub struct IterMut<'a, T> {
-    pending: VecDeque<&'a mut AggregationTreeNode<T>>,
-}
-
-impl<'a, T> Iterator for IterMut<'a, T> {
-    type Item = &'a mut T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        while let Some(node) = self.pending.pop_front() {
-            self.pending
-                .extend(node.children.iter_mut().map(|(_, v)| &mut **v));
-            if let Some(direct) = node.direct.as_mut() {
-                return Some(direct);
-            }
-        }
-        None
-    }
-}
-
 // # Into Iter
 
-pub struct IntoIter<T> {
+pub(super) struct IntoIter<T> {
     pending: VecDeque<(String, AggregationTreeNode<T>)>,
 }
 

@@ -1,18 +1,37 @@
 use std::{
-    any::TypeId,
+    any::{TypeId, type_name},
+    fmt::Debug,
+    ops::Deref,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use crate::node::{Handler, Ptr};
+use crate::node::{Handler, HandlerId, NodePtr, Ptr};
 
 use super::shared::Shared;
 
 #[repr(C)]
 pub(crate) struct Container<T: ?Sized> {
+    // Header
     pub(super) shared: *mut Shared,
-    pub(super) ocnt: AtomicUsize,
+    pub(super) ocnt: AtomicUsize, // TODO: not really used yet,
     pub(super) type_id: TypeId,
+    pub(super) registration: Option<HandlerId>, // registration as a handler
+    // Content
     pub(super) value: T,
+}
+
+#[derive(Debug)]
+#[repr(transparent)]
+pub(crate) struct ContainerPtrShared<T: 'static> {
+    ptr: *const Container<T>,
+}
+
+pub(crate) struct ContainerPtrOwned {
+    container: *mut Container<()>,
+    type_id: TypeId,
+    type_name: &'static str,
+
+    v_drop: unsafe fn(*mut Container<()>),
 }
 
 impl<T: 'static> Container<T> {
@@ -24,64 +43,156 @@ impl<T: 'static> Container<T> {
         unsafe { &mut *self.shared }
     }
 
-    pub fn new(value: T, shared: *mut Shared) -> Box<Self> {
-        let mut this = Box::new(Self {
+    pub(super) fn node(&self) -> NodePtr {
+        NodePtr::from_raw(self.shared)
+    }
+
+    pub(super) fn create(value: T, shared: *mut Shared) -> ContainerPtrShared<T> {
+        let this = Box::into_raw(Box::new(Self {
             shared,
             ocnt: AtomicUsize::new(1),
             type_id: TypeId::of::<T>(),
+            registration: None,
             value,
-        });
+        }));
+        let ptr_owned = ContainerPtrOwned {
+            container: this.cast(),
+            type_id: TypeId::of::<T>(),
+            type_name: type_name::<T>(),
+            v_drop: drop_container_wrap::<T>,
+        };
+
         unsafe {
-            (&mut *this.shared).register_object(&mut this);
+            (&mut *shared).register_object(ptr_owned);
         }
-        this
+
+        ContainerPtrShared { ptr: this }
     }
 
-    pub fn register_reference(&self) {
+    pub(super) fn register_reference(&self) {
         self.ocnt.fetch_add(1, Ordering::SeqCst);
         self.shared().register_reference();
     }
 
-    pub fn register_as_handler(&self)
+    pub(super) fn register_as_handler(&self, id: HandlerId)
     where
         T: Handler,
     {
-        self.shared_mut().register_handler(self);
+        self.shared_mut().register_handler(id, self);
     }
 
-    pub fn deregister_reference(&self) {
+    pub(super) fn deregister_reference(&self) {
         self.ocnt.fetch_sub(1, Ordering::SeqCst);
         self.shared().deregister_reference();
     }
 
-    pub fn get_object<U: 'static>(&self) -> Option<Ptr<U>> {
+    pub(super) fn get_object<U: 'static>(&self) -> Option<Ptr<U>> {
         self.shared().get_object()
     }
 
-    #[allow(invalid_reference_casting)]
-    pub fn force_update(&self, f: impl FnOnce(&mut T)) {
-        match self.ocnt.load(Ordering::SeqCst) {
-            0 => unreachable!(),
-            1 | 2 => {
-                let this: *const T = &self.value;
-                let this_mut = this.cast_mut();
-                // SAFETY:
-                // OCNT = 1 has ensured there is only one Ptr to the value
-                // Ptr::update requires &mut self, thus this is the only access to the container
-                // and thus the value
-                unsafe { f(&mut *this_mut) }
-            }
-            _ => panic!("no exclusivity"),
+    pub(super) fn get_objects<U: 'static>(&self) -> Vec<Ptr<U>> {
+        self.shared().get_objects()
+    }
+
+    pub(super) fn upcast(untyped: &ContainerPtrShared<()>) -> Option<ContainerPtrShared<T>> {
+        (TypeId::of::<T>() == untyped.type_id).then_some(untyped.cast())
+    }
+}
+
+impl<T> ContainerPtrShared<T> {
+    pub(super) fn from_ptr(ptr: *const Container<T>) -> Self {
+        let this = Self { ptr };
+        this.register_reference();
+        this
+    }
+
+    pub(super) fn cast<U>(&self) -> ContainerPtrShared<U> {
+        self.register_reference();
+        ContainerPtrShared {
+            ptr: self.ptr.cast(),
         }
     }
 
-    pub fn upcast(untyped: *const Container<()>) -> Option<*const Container<T>> {
-        (TypeId::of::<T>() == unsafe { &*untyped }.type_id).then_some(untyped.cast())
+    pub(super) fn as_ptr(&self) -> *const Container<T> {
+        self.ptr
+    }
+}
+
+impl<T: 'static> Clone for ContainerPtrShared<T> {
+    fn clone(&self) -> Self {
+        self.register_reference();
+        ContainerPtrShared { ptr: self.ptr }
+    }
+}
+
+impl<T: 'static> Drop for ContainerPtrShared<T> {
+    fn drop(&mut self) {
+        self.deregister_reference();
+    }
+}
+
+impl<T> PartialEq for ContainerPtrShared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.ptr == other.ptr
+    }
+}
+
+impl<T> Eq for ContainerPtrShared<T> {}
+
+impl<T> Deref for ContainerPtrShared<T> {
+    type Target = Container<T>;
+    fn deref(&self) -> &Self::Target {
+        // SAFETY:
+        // Read only is always valid
+        unsafe { &*self.ptr }
+    }
+}
+
+impl ContainerPtrOwned {
+    pub(crate) fn id(&self) -> TypeId {
+        self.type_id
+    }
+
+    pub(super) fn update_shared(&self, shared: *mut Shared) {
+        // SAFETY:
+        // Mutable access is OK since ContainerPtrOwend is only used internally, an is the only
+        // mutable reference to the container.
+        unsafe {
+            (&mut *self.container).shared = shared;
+        }
+    }
+
+    pub(super) fn container_header(&self) -> &Container<()> {
+        // SAFETY:
+        // Read onyl references are always valid. This is only a header, so OK
+        unsafe { &*self.container }
+    }
+
+    pub(crate) fn as_shared<T>(&self) -> ContainerPtrShared<T> {
+        self.container_header().register_reference();
+        ContainerPtrShared {
+            ptr: self.container.cast_const().cast(),
+        }
+    }
+}
+
+impl Debug for ContainerPtrOwned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} ({})", self.container, self.type_name)
+    }
+}
+
+// TODO: Dangerous, since we must be incredibly sure when we drop this
+impl Drop for ContainerPtrOwned {
+    fn drop(&mut self) {
+        // SAFETY:
+        // See Shared::drop
+        unsafe { (self.v_drop)(self.container) }
     }
 }
 
 #[allow(unused)]
-pub unsafe fn drop_container_wrap<T>(this: *mut Container<()>) {
+pub(super) unsafe fn drop_container_wrap<T>(this: *mut Container<()>) {
     unsafe {
         drop(Box::from_raw(&mut *this.cast::<Container<T>>()));
     }
