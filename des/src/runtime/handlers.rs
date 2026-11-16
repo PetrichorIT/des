@@ -1,6 +1,12 @@
 //! Custom module blocks that simplify the `Module` API.
 
-use crate::{message::Message, module::Module, prelude::current, runtime::IntoModuleTree};
+use crate::{
+    message::Message,
+    module::Module,
+    node::{Handler, ProcessingCtx},
+    prelude::current,
+    runtime::IntoModuleTree,
+};
 use std::{error::Error, time::Duration};
 
 /// A constructor that allows the creation of the module within the node-context of the
@@ -413,6 +419,41 @@ cfg_async! {
          fn at_sim_end(&mut self) -> Result<(), crate::Error> {
             Ok(())
          }
+    }
+
+    impl Handler for AsyncHandler {
+        fn at_sim_start(&mut self, _: ProcessingCtx) {
+            tracing::info!("at_sim_start");
+
+           let rx = self.rx.take().unwrap_or_else(|| {
+               let (tx, rx) = mpsc::channel(8);
+               self.tx = tx;
+               rx
+           });
+
+           let fut = (self.generator)(rx);
+           let fut = async move {
+               fut.await;
+           };
+
+           if self.require_join {
+               // current().join(tokio::spawn(fut));
+               tokio::spawn(fut);
+           } else {
+               tokio::spawn(fut);
+           }
+       }
+
+        fn receive(&self, _: ProcessingCtx, msg: Message) -> Result<(), crate::Error>{
+           if let Err(e) = self.tx.try_send(msg) {
+               assert!(!self.require_recv, "failed to receive an incoming packet: {e}");
+           }
+           Ok(())
+       }
+
+        fn at_sim_end(&mut self, _: ProcessingCtx) -> Result<(), crate::Error> {
+           Ok(())
+        }
     }
 
     impl std::fmt::Debug for AsyncHandler {

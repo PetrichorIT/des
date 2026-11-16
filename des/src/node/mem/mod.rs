@@ -7,6 +7,7 @@
 //! - path
 //! - properties
 //! - execution configuration (unwinding)
+//! - tokio
 //!
 //! All additional state is attched in `Container<T>`. There may be multiple
 //! containers per type. Containers are owned by the `Shared` (thus `*mut Container<()>`).
@@ -16,9 +17,15 @@
 //! # Dropping
 //!
 //! All objects are reference counted, both internally and globally (in the `Shared`).
-//! An object may be removed from a node if not Ptr<T> or HandlerPtr to the object exists.
+//! An object may be removed from a node if not `Ptr<T>` or `PtrDyn<D>` to the object exists.
 //! If the node itself is dropped, all remaining objects are dropped. The reference counter
 //! in the `Shared` also includes `NodePtr`.
+//!
+//! # `PtrDyn`
+//!
+//! `PtrDyn` is equivalent to `Ptr`, with the distinction, that the underlying container can have
+//! another type T that the pointer S, as long as &T can be coreced to &S. This can be used to refer
+//! to containers using dyn dispatch.
 //!
 //! # Handlers
 //!
@@ -31,9 +38,9 @@
 //!
 //! All APIs are shared references, as the shared state demands.
 //!
-//! TODO: a receive() call direct from an event level might use &mut self, but
+//! TODO: a `receive` call direct from an event level might use &mut self, but
 //! then we must ensure no further access to the data in deeper parts of the programm
-//! (as well as less deep, before Sim::run). Is there any point to it?
+//! (as well as less deep, before `Sim::run`). Is there any point to it?
 //! - If implemented, this will even affect nodes that do NOT require &mut self.
 //!
 //! TODO: dyn Corecing: Timers are implemented as a well known handler that dispatches to a pre-defined
@@ -52,5 +59,5 @@ mod weak;
 mod tests;
 
 pub use self::node::NodePtr;
-pub use self::ptr::{HandlerPtr, Ptr, PtrDyn};
+pub use self::ptr::{Ptr, PtrDyn, PtrHandler};
 pub use self::shared::ProcessingCtx;

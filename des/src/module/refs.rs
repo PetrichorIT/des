@@ -221,12 +221,13 @@ pub struct StackRef<'a> {
 
 impl ModuleRef {
     /// Returns a reference to the processing stack of this module.
+    #[must_use]
     pub fn stack(&self) -> StackRef<'_> {
         StackRef { inner: self }
     }
 }
 
-impl<'a> StackRef<'a> {
+impl StackRef<'_> {
     /// Indicates whether the referenced module has a stack element of type T.
     #[must_use]
     pub fn has<T: Any>(&self) -> bool {

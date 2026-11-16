@@ -14,7 +14,7 @@ struct AggregationTreeNode<T> {
 }
 
 impl<T> HandlerTree<T> {
-    pub(super) fn insert(&mut self, id: HandlerId, leaf: T) {
+    pub(super) fn insert(&mut self, id: &HandlerId, leaf: T) {
         self.root.insert(id.str.as_ref(), leaf);
     }
 
@@ -91,7 +91,7 @@ impl<T> AggregationTreeNode<T> {
             .children
             .iter()
             .find(|(k, _)| rem.starts_with(k))
-            .and_then(|(k, v)| v.find(rem.trim_start_matches(&*k)))
+            .and_then(|(k, v)| v.find(rem.trim_start_matches(k)))
             .is_some();
 
         if ind {
@@ -99,7 +99,7 @@ impl<T> AggregationTreeNode<T> {
                 self.children
                     .iter()
                     .find(|(k, _)| rem.starts_with(k))
-                    .and_then(|(k, v)| v.find(rem.trim_start_matches(&*k)))
+                    .and_then(|(k, v)| v.find(rem.trim_start_matches(k)))
                     .expect("illegal state"),
             )
         } else {

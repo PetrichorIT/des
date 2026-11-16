@@ -1,25 +1,36 @@
 use std::{
     any::TypeId,
+    cell::LazyCell,
     collections::VecDeque,
     fmt::Debug,
     mem,
     ops::Deref,
     ptr,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use tokio::{
+    runtime::{Builder, RngSeed, Runtime},
+    task::{LocalSet, yield_now},
 };
 
 use crate::{
-    Error, ObjectPath,
+    Error, Failure, ObjectPath,
     message::Message,
     module::{Prop, PropType, Props, RawProp},
-    node::mem::container::ContainerPtrShared,
+    node, random,
+    runtime::{Globals, NetEvents, NodeLifcycleEventKind, NodeLifecycleEvent},
+    time::{Driver, SimTime, TimerSlot},
 };
 
 use super::{
     super::{Handler, HandlerId},
-    NodePtr,
-    container::{Container, ContainerPtrOwned},
-    ptr::{HandlerPtr, Ptr},
+    container::{Container, ContainerPtrOwned, ContainerPtrShared},
+    node::NodePtr,
+    ptr::{Ptr, PtrHandler},
     tree::HandlerTree,
 };
 
@@ -33,6 +44,7 @@ pub(crate) struct Shared {
     // # Node information
     path: ObjectPath,
     props: Props,
+    globals: Weak<Globals>,
 
     // # Event execution
     proc: ProcessingSourceCtx,
@@ -45,15 +57,19 @@ pub(super) struct HandlerRef {
     pub(super) dyn_ptr: *mut dyn Handler,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ProcessingSourceCtx {
     pending: VecDeque<(HandlerId, HandlerId, Message)>,
     activation: Option<Activation>,
+
+    tasks: LocalSet,
+    rt: LazyCell<Arc<Runtime>>,
+    driver: Option<Driver>,
 }
 
 #[derive(Debug)]
 struct Activation {
-    handler: HandlerPtr,
+    handler: PtrHandler,
     initiator: HandlerId,
     call_signature: HandlerId,
     typ: ActivationType,
@@ -74,8 +90,28 @@ impl Shared {
             tree: HandlerTree::default(),
             sticky: AtomicUsize::new(0),
             path: ObjectPath::default(),
+            globals: Weak::new(),
             props: Props::default(),
-            proc: ProcessingSourceCtx::default(),
+            proc: ProcessingSourceCtx {
+                pending: VecDeque::default(),
+                activation: None,
+
+                tasks: LocalSet::new(),
+                rt: LazyCell::new(|| {
+                    #[allow(unused_mut)]
+                    let mut builder = Builder::new_current_thread();
+                    #[cfg(feature = "unstable-tokio-enable-time")]
+                    builder.enable_time();
+
+                    Arc::new(
+                        builder
+                            .rng_seed(RngSeed::from_bytes(&random::<u64>().to_le_bytes()))
+                            .build()
+                            .expect("Failed to build tokio runtime"),
+                    )
+                }),
+                driver: Some(Driver::new()),
+            },
         })
     }
 
@@ -86,7 +122,17 @@ impl Shared {
 
     #[inline]
     pub(super) fn set_path(&mut self, path: ObjectPath) {
-        self.path = path
+        self.path = path;
+    }
+
+    #[inline]
+    pub(super) fn globals(&self) -> Arc<Globals> {
+        self.globals.upgrade().expect("globals dropped")
+    }
+
+    #[inline]
+    pub(super) fn set_globals(&mut self, globals: &Arc<Globals>) {
+        self.globals = Arc::downgrade(globals);
     }
 
     #[inline]
@@ -112,12 +158,12 @@ impl Shared {
     pub(super) fn register_object(&mut self, oref: ContainerPtrOwned) {
         let prev = self.cnt.fetch_add(1, Ordering::SeqCst);
         self.objects.push(oref);
-        tracing::trace!(prev, "register obj  @ {:?}", self as *const Self);
+        tracing::trace!(prev, "register obj  @ {:?}", ptr::from_ref(self));
     }
 
     pub(super) fn register_reference(&self) {
         let prev = self.cnt.fetch_add(1, Ordering::SeqCst);
-        tracing::trace!(prev, "register ref  @ {:?}", self as *const Self);
+        tracing::trace!(prev, "register ref  @ {:?}", ptr::from_ref(self));
     }
 
     pub(super) fn register_noderef(&self) {
@@ -130,7 +176,7 @@ impl Shared {
         assert!(self.get_object::<T>().is_some()); // Maybe not that might be interesting
         let dyn_ptr: *const dyn Handler = &container.value;
         self.tree.insert(
-            id.clone(),
+            &id,
             HandlerRef {
                 id: id.clone(),
                 type_id: TypeId::of::<T>(),
@@ -147,7 +193,7 @@ impl Shared {
 
     pub(super) fn deregister_reference(&self) {
         let prev = self.cnt.fetch_sub(1, Ordering::SeqCst);
-        tracing::trace!(cnt = prev, "deregister ref @ {:?}", self as *const Self);
+        tracing::trace!(cnt = prev, "deregister ref @ {:?}", ptr::from_ref(self));
 
         if prev == 1 {
             // FIXME: this is a dirty fix since self will be invalidated
@@ -175,7 +221,7 @@ impl Shared {
             !self.is_sticky() || !other.is_sticky(),
             "cannot aggregate two sticky elements"
         );
-        assert_ne!(self as *mut Shared, other as *mut Shared);
+        assert_ne!(ptr::from_mut(self), ptr::from_mut(other));
 
         if other.is_sticky() {
             return other.group(self);
@@ -186,8 +232,8 @@ impl Shared {
         self.sticky
             .fetch_add(other.sticky.load(Ordering::SeqCst), Ordering::SeqCst);
 
-        let self_as_ptr = self as *mut Shared;
-        self.objects.extend(other.objects.drain(..).map(|oref| {
+        let self_as_ptr = ptr::from_mut(self);
+        self.objects.extend(other.objects.drain(..).map(|mut oref| {
             oref.update_shared(self_as_ptr);
             oref
         }));
@@ -207,7 +253,7 @@ impl Shared {
         // 3. The sum of all ocnt in Container<T> must add up to cnt-sticky
         // 4. TypeIDs of containers must match the group entires
 
-        let self_as_ptr = (self as *const Shared).cast_mut();
+        let self_as_ptr = ptr::from_ref(self).cast_mut();
         let objcnt_sum: usize = self
             .objects
             .iter()
@@ -247,12 +293,6 @@ impl Shared {
 
     fn next(&mut self) -> Option<(HandlerId, HandlerId, Message)> {
         self.proc.pending.pop_front()
-    }
-
-    pub(super) fn get_id_for_handler<T: Handler>(&self) -> Option<HandlerId> {
-        self.tree
-            .iter()
-            .find_map(|e| (e.type_id == TypeId::of::<T>()).then_some(e.id.clone()))
     }
 
     pub(super) fn get_object<U: 'static>(&self) -> Option<Ptr<U>> {
@@ -296,46 +336,6 @@ impl Drop for Shared {
 // # Debugging
 //
 
-impl Shared {
-    pub fn fmt(&self) -> Fmt<'_> {
-        Fmt { s: self }
-    }
-}
-
-struct Fmt<'a> {
-    s: &'a Shared,
-}
-
-struct FmtLeaf<'a> {
-    l: &'a HandlerRef,
-}
-
-impl Debug for Fmt<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Group")
-            .field("path", &self.s.path)
-            .field("cnt", &self.s.cnt)
-            .field("sticky", &self.s.sticky)
-            .field("objects", &self.s.objects)
-            .field(
-                "tree",
-                &self
-                    .s
-                    .tree
-                    .iter()
-                    .map(|l| FmtLeaf { l })
-                    .collect::<Vec<_>>(),
-            )
-            .finish()
-    }
-}
-
-impl Debug for FmtLeaf<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        unsafe { write!(f, "({:?} @ {:?})", &(&*self.l.ptr).ocnt, self.l.ptr) }
-    }
-}
-
 //
 // # Event processing
 //
@@ -345,7 +345,7 @@ impl Debug for FmtLeaf<'_> {
 pub struct ProcessingCtx {
     src: HandlerId,
     call_signature: HandlerId,
-    active: HandlerPtr,
+    active: PtrHandler,
 }
 
 impl Activation {
@@ -355,7 +355,7 @@ impl Activation {
 }
 
 impl ProcessingCtx {
-    pub(crate) fn from_activation(act: &Activation) -> Self {
+    fn from_activation(act: &Activation) -> Self {
         ProcessingCtx {
             src: act.initiator.clone(),
             call_signature: act.call_signature.clone(),
@@ -363,32 +363,43 @@ impl ProcessingCtx {
         }
     }
 
+    /// The handler that dispatched this packet if there is one.
+    /// Else `HandlerId::NULL`
+    #[must_use]
     pub fn src(&self) -> HandlerId {
         self.src.clone()
     }
 
+    /// The signature under which the executing handler was called.
+    ///
+    /// This might differ from `active().registration()` because of fabric
+    /// fallback matching rules.
+    #[must_use]
     pub fn call_signature(&self) -> HandlerId {
         self.call_signature.clone()
     }
 
-    pub fn active(&self) -> HandlerPtr {
+    /// The executing handler
+    #[must_use]
+    pub fn active(&self) -> PtrHandler {
         self.active.clone()
     }
 
-    #[deprecated]
-    pub fn send_to(&self, to: HandlerId, msg: Message) {
-        self.dispatch(msg, to);
-    }
-
+    /// Dispatch a messge to another handler
+    ///
+    /// This is an out-of-band API. If this function returned, the
+    /// message is queued for dispatch, but the handler will not yet been invokeds
+    ///
+    /// Use other APIs for direct calls.
     pub fn dispatch(&self, msg: Message, to: HandlerId) {
         let queue = &mut self.active.container_header().shared_mut().proc.pending;
         queue.push_back((self.call_signature.clone(), to, msg));
     }
 
-    pub fn with_harness<R>(
+    pub(crate) fn with_harness<R>(
         &self,
         id: HandlerId,
-        f: impl FnOnce(ProcessingCtx, HandlerPtr) -> R,
+        f: impl FnOnce(ProcessingCtx, PtrHandler) -> R,
     ) -> R {
         self.active()
             .container_header()
@@ -396,11 +407,12 @@ impl ProcessingCtx {
             .with_harness(id, f)
     }
 
-    pub fn with_harness_raw<R>(
+    #[allow(clippy::needless_pass_by_value)]
+    pub(crate) fn with_harness_raw<R>(
         &self,
         id: HandlerId,
-        handler: HandlerPtr,
-        f: impl FnOnce(ProcessingCtx, HandlerPtr) -> R,
+        handler: PtrHandler,
+        f: impl FnOnce(ProcessingCtx, PtrHandler) -> R,
     ) -> R {
         self.active()
             .container_header()
@@ -410,22 +422,72 @@ impl ProcessingCtx {
 }
 
 impl Shared {
-    pub fn active_handler(&self) -> Option<HandlerPtr> {
+    pub(crate) fn active_handler(&self) -> Option<PtrHandler> {
         self.proc.activation.as_ref().map(|a| a.handler.clone())
     }
 
-    pub fn active_ctx(&self) -> Option<ProcessingCtx> {
+    pub(crate) fn active_ctx(&self) -> Option<ProcessingCtx> {
         self.proc
             .activation
             .as_ref()
             .map(ProcessingCtx::from_activation)
     }
 
-    pub fn at_sim_start(&mut self) {
+    fn driver_wakup_handles(&mut self) {
+        let driver = self.proc.driver.take();
+        if let Some(mut driver) = driver {
+            let bumpable = driver.bump();
+            if driver.next_wakeup <= SimTime::now() {
+                driver.next_wakeup = SimTime::MAX;
+            }
+            bumpable.into_iter().for_each(TimerSlot::wake_all);
+            driver.set();
+        }
+    }
+
+    fn driver_schedule_wakeups(&mut self) {
+        let Some(mut driver) = Driver::unset() else {
+            // Somebody stole our driver
+            #[cfg(feature = "log-internal")]
+            tracing::error!("IO time driver missing after event execution");
+
+            self.proc.driver = Some(Driver::new());
+            return;
+        };
+
+        if let Some(next_wakeup) = driver.next()
+            && next_wakeup < driver.next_wakeup
+        {
+            #[cfg(feature = "log-internal")]
+            tracing::trace!(
+                "scheduling new wakeup at {} (prev {})",
+                next_wakeup,
+                driver.next_wakeup
+            );
+
+            driver.next_wakeup = next_wakeup;
+
+            node::api::schedule_event(
+                NetEvents::NodeLifecycleEvent(NodeLifecycleEvent {
+                    node: NodePtr::from_raw(self),
+                    kind: NodeLifcycleEventKind::TimeDriverWakeup,
+                }),
+                next_wakeup,
+            );
+        }
+
+        self.proc.driver = Some(driver);
+    }
+
+    // Todo: itr is not fae scine multi access to tree when atsimstart creates new handlers
+
+    pub(crate) fn at_sim_start(&mut self) {
         NodePtr::set_currently_active(Some(NodePtr::from_raw(self)));
 
-        for leaf in self.tree.iter() {
-            let handler = HandlerPtr::from_tree(leaf);
+        self.driver_wakup_handles();
+
+        for leaf in self.tree.iter().collect::<Vec<_>>() {
+            let handler = PtrHandler::from_tree(leaf);
             let act = Activation {
                 handler: handler.clone(),
                 initiator: leaf.id.clone(),
@@ -436,13 +498,92 @@ impl Shared {
             let ctx = ProcessingCtx::from_activation(&act);
             self.proc.activation = Some(act);
 
-            handler.at_sim_start(ctx);
+            self.proc.tasks.block_on(&self.proc.rt, async {
+                let mut handler = handler;
+                handler.as_mut().at_sim_start(ctx);
+                yield_now().await;
+            });
         }
 
-        NodePtr::set_currently_active(None);
+        self.continue_fabric_processing().unwrap();
     }
 
-    pub fn start_event_processing(&mut self, entry: HandlerPtr, msg: Message) -> Result<(), Error> {
+    pub(crate) fn at_sim_end(&mut self) -> Result<(), Failure> {
+        NodePtr::set_currently_active(Some(NodePtr::from_raw(self)));
+
+        self.driver_wakup_handles();
+
+        let mut errors = Vec::<Error>::new();
+        for leaf in self.tree.iter().collect::<Vec<_>>() {
+            let handler = PtrHandler::from_tree(leaf);
+            let act = Activation {
+                handler: handler.clone(),
+                initiator: leaf.id.clone(),
+                call_signature: leaf.id.clone(),
+                typ: ActivationType::Lifecycle,
+            };
+
+            let ctx = ProcessingCtx::from_activation(&act);
+            self.proc.activation = Some(act);
+
+            let err = self
+                .proc
+                .tasks
+                .block_on(&self.proc.rt, async {
+                    let mut handler = handler;
+                    handler.as_mut().at_sim_end(ctx)?;
+                    yield_now().await;
+                    Ok::<(), Error>(())
+                })
+                .err();
+            errors.extend(err);
+        }
+
+        self.continue_fabric_processing()?;
+        Ok(())
+    }
+
+    pub(crate) fn wakeup(&mut self) -> Result<(), Failure> {
+        NodePtr::set_currently_active(Some(NodePtr::from_raw(self)));
+
+        self.driver_wakup_handles();
+
+        let mut errors = Vec::<Error>::new();
+        for leaf in self.tree.iter() {
+            let handler = PtrHandler::from_tree(leaf);
+            let act = Activation {
+                handler: handler.clone(),
+                initiator: leaf.id.clone(),
+                call_signature: leaf.id.clone(),
+                typ: ActivationType::Lifecycle,
+            };
+
+            self.proc.activation = Some(act);
+
+            let err = self
+                .proc
+                .tasks
+                .block_on(&self.proc.rt, async {
+                    yield_now().await;
+                    Ok::<(), Error>(())
+                })
+                .err();
+            errors.extend(err);
+        }
+
+        self.continue_fabric_processing()?;
+
+        NodePtr::set_currently_active(None);
+
+        Ok(())
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    pub(crate) fn start_event_processing(
+        &mut self,
+        entry: PtrHandler,
+        msg: Message,
+    ) -> Result<(), Error> {
         // TODO: find a better impl
         let leaf_id = self
             .tree
@@ -453,7 +594,13 @@ impl Shared {
 
         self.proc.pending.push_back((HandlerId::NULL, leaf_id, msg));
 
+        self.continue_fabric_processing()
+    }
+
+    fn continue_fabric_processing(&mut self) -> Result<(), Error> {
         NodePtr::set_currently_active(Some(NodePtr::from_raw(self)));
+
+        self.driver_wakup_handles();
 
         while let Some((src, dst, msg)) = self.next() {
             eprintln!("{}: proc({src:?}, {dst:?}, ...)", self.path);
@@ -469,19 +616,25 @@ impl Shared {
             let span = act.span();
             self.proc.activation = Some(act);
 
-            span.in_scope(|| handler.receive(ctx, msg))?;
+            self.proc.tasks.block_on(&self.proc.rt, async {
+                span.in_scope(|| handler.receive(ctx, msg))?;
+                yield_now().await;
+                Ok::<(), crate::Error>(())
+            })?;
 
             self.proc.activation = None;
         }
+
+        self.driver_schedule_wakeups();
 
         NodePtr::set_currently_active(None);
         Ok(())
     }
 
-    pub fn with_harness<R>(
+    pub(crate) fn with_harness<R>(
         &mut self,
         id: HandlerId,
-        f: impl FnOnce(ProcessingCtx, HandlerPtr) -> R,
+        f: impl FnOnce(ProcessingCtx, PtrHandler) -> R,
     ) -> R {
         let Some(handler) = self.find(&id) else {
             todo!("{id:?}")
@@ -491,11 +644,11 @@ impl Shared {
     }
 
     /// A small
-    pub fn with_harness_raw<R>(
+    pub(crate) fn with_harness_raw<R>(
         &mut self,
         id: HandlerId,
-        handler: HandlerPtr,
-        f: impl FnOnce(ProcessingCtx, HandlerPtr) -> R,
+        handler: PtrHandler,
+        f: impl FnOnce(ProcessingCtx, PtrHandler) -> R,
     ) -> R {
         let act = Activation {
             initiator: self
@@ -519,14 +672,18 @@ impl Shared {
         r
     }
 
-    fn find(&self, id: &HandlerId) -> Option<HandlerPtr> {
-        self.tree.find(id).map(|v| HandlerPtr::from_tree(v))
+    fn find(&self, id: &HandlerId) -> Option<PtrHandler> {
+        self.tree.find(id).map(|v| PtrHandler::from_tree(v))
     }
 }
 
 impl Deref for ProcessingCtx {
-    type Target = HandlerPtr;
+    type Target = PtrHandler;
     fn deref(&self) -> &Self::Target {
         &self.active
     }
 }
+
+//
+//
+//

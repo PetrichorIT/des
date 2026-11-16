@@ -13,13 +13,29 @@ pub trait Handler: 'static {
     /// - internal messages dispatched by other handlers of the same node (via `dispatch`)
     /// - external message from other nodes
     /// - self-message
-    fn receive(&self, ctx: ProcessingCtx, msg: Message) -> Result<(), Error>;
+    ///
+    /// # Errors
+    ///
+    /// May return an error at any time.
+    fn receive(&self, ctx: ProcessingCtx, msg: Message) -> Result<(), Error> {
+        let _ = (ctx, msg);
+        Ok(())
+    }
 
     // Lifecycle events
 
     /// A function that is called on node startup
-    fn at_sim_start(&self, ctx: ProcessingCtx) {
+    fn at_sim_start(&mut self, ctx: ProcessingCtx) {
         let _ = ctx;
+    }
+    /// A function that is called on node shutdown
+    ///
+    /// # Errors
+    ///
+    /// May return an error that is reported as a simulation failure
+    fn at_sim_end(&mut self, ctx: ProcessingCtx) -> Result<(), Error> {
+        let _ = ctx;
+        Ok(())
     }
 }
 
@@ -50,6 +66,12 @@ impl HandlerId {
 impl Debug for HandlerId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.str.as_ref().fmt(f)
+    }
+}
+
+impl PartialEq<str> for HandlerId {
+    fn eq(&self, other: &str) -> bool {
+        self.str.as_ref().eq(other)
     }
 }
 

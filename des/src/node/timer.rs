@@ -1,3 +1,4 @@
+//! Shared timers
 use std::{borrow::Cow, cell::RefCell, collections::BinaryHeap};
 
 use super::{Handler, ProcessingCtx, Ptr};
@@ -23,7 +24,7 @@ pub trait TimerCallback: Handler {
 pub struct Timers {
     handler: PtrDyn<dyn TimerCallback>,
     handler_id: HandlerId,
-    timers_impl: Ptr<TimersImpl>,
+    shared: Ptr<TimersImpl>,
 }
 
 /// The common mount ID of the timers.
@@ -78,11 +79,35 @@ impl ProcessingCtx {
     ///     }
     /// }
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// This function panics if the current handler is not of type `T`
+    #[must_use]
     pub fn timers<T: TimerCallback>(&self) -> Timers {
         Timers {
             handler: self.active().recast::<T, dyn TimerCallback>(|v| v).unwrap(),
             handler_id: self.node().active_ctx().unwrap().call_signature(),
-            timers_impl: self.get_object().unwrap_or_else(|| {
+            shared: self.get_object().unwrap_or_else(|| {
+                let timers = Ptr::new(TimersImpl::default());
+                self.attach(&timers);
+                timers.register_as_handler("core/timers".into());
+                timers
+            }),
+        }
+    }
+
+    /// See [`timers`]
+    ///
+    /// # Panics
+    ///
+    /// This function pancis if the handler is not registered
+    #[must_use]
+    pub fn timers_for<T: TimerCallback>(&self, handler: &Ptr<T>) -> Timers {
+        Timers {
+            handler: handler.cast::<dyn TimerCallback>(|v| v),
+            handler_id: handler.registration().unwrap(),
+            shared: self.get_object().unwrap_or_else(|| {
                 let timers = Ptr::new(TimersImpl::default());
                 self.attach(&timers);
                 timers.register_as_handler("core/timers".into());
@@ -106,8 +131,8 @@ impl Timers {
         handler: PtrDyn<dyn TimerCallback>,
         handler_id: HandlerId,
     ) {
-        self.timers_impl
-            .schedule(handler, handler_id, deadline, msg, &self.timers_impl);
+        self.shared
+            .schedule(handler, handler_id, deadline, msg, &self.shared);
     }
 }
 
@@ -193,7 +218,7 @@ impl Handler for TimersImpl {
                 entry.handler_id.clone(),
                 entry.handler.downcast::<dyn Handler>(|v| v),
                 |ctx, _| entry.handler.on_timeout(ctx, entry.msg),
-            )
+            );
         });
         Ok(())
     }

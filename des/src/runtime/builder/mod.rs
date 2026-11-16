@@ -390,8 +390,18 @@ impl<A> SimBuilder<A> {
     }
 
     /// XNODE
-    pub fn xnode(&self, path: impl Into<ObjectPath>) -> NodeBuilder {
+    pub fn xnode(&mut self, path: impl Into<ObjectPath>) -> NodeBuilder {
         NodeBuilder::new(path.into(), self)
+    }
+
+    /// XNODE
+    #[allow(clippy::missing_panics_doc)]
+    pub fn xnode_simple<U: Handler>(&mut self, path: impl Into<ObjectPath>, handler: U) -> Ptr<U> {
+        NodeBuilder::new(path.into(), self)
+            .attach("", Ptr::new(handler))
+            .finish()
+            .get_object::<U>()
+            .unwrap()
     }
 
     /// Returns the contained `Sim`, ending the building phase.
@@ -414,23 +424,22 @@ impl<A> fmt::Debug for SimBuilder<A> {
     }
 }
 
-//
-
-///
+/// A builder for nodes.
 #[derive(Debug)]
 pub struct NodeBuilder {
     node: NodePtr,
 }
 
 impl NodeBuilder {
-    pub(crate) fn new<A>(name: ObjectPath, builder: &SimBuilder<A>) -> Self {
+    pub(crate) fn new<A>(path: ObjectPath, builder: &SimBuilder<A>) -> Self {
         let node = NodePtr::create();
 
         let mut props = Props::default();
-        let path_parts = name.as_str().split('.').collect::<Vec<_>>();
+        let path_parts = path.as_str().split('.').collect::<Vec<_>>();
         builder.globals.capture_for(&path_parts, &mut props);
 
-        node.set_name(name);
+        node.set_path(path);
+        node.set_globals(&builder.globals);
         node.set_props(props);
         builder.globals.add_xnode(node.clone());
         NodeBuilder { node }
@@ -445,6 +454,12 @@ impl NodeBuilder {
 
     /// Attaches a non-handler
     pub fn provide<U: 'static>(self, object: &Ptr<U>) {
-        self.node.attach(&object);
+        self.node.attach(object);
+    }
+
+    /// TODO: Doc
+    #[must_use]
+    pub fn finish(self) -> NodePtr {
+        self.node
     }
 }

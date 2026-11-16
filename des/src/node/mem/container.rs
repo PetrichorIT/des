@@ -35,10 +35,15 @@ pub(crate) struct ContainerPtrOwned {
 }
 
 impl<T: 'static> Container<T> {
+    pub(crate) fn registration(&self) -> Option<&HandlerId> {
+        self.registration.as_ref()
+    }
+
     pub(super) fn shared(&self) -> &Shared {
         unsafe { &*self.shared }
     }
 
+    #[allow(clippy::mut_from_ref)]
     pub(super) fn shared_mut(&self) -> &mut Shared {
         unsafe { &mut *self.shared }
     }
@@ -153,7 +158,7 @@ impl ContainerPtrOwned {
         self.type_id
     }
 
-    pub(super) fn update_shared(&self, shared: *mut Shared) {
+    pub(super) fn update_shared(&mut self, shared: *mut Shared) {
         // SAFETY:
         // Mutable access is OK since ContainerPtrOwend is only used internally, an is the only
         // mutable reference to the container.
@@ -194,6 +199,6 @@ impl Drop for ContainerPtrOwned {
 #[allow(unused)]
 pub(super) unsafe fn drop_container_wrap<T>(this: *mut Container<()>) {
     unsafe {
-        drop(Box::from_raw(&mut *this.cast::<Container<T>>()));
+        drop(Box::<Container<T>>::from_raw(this.cast::<Container<T>>()));
     }
 }

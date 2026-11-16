@@ -6,7 +6,7 @@ use crate::{
     module::{
         ModuleContext, ModuleRef, SIGNAL_MODULE_PANICED, SIGNAL_SIM_START_DONE, Signal, State, emit,
     },
-    node::{self, HandlerPtr, NodePtr},
+    node::{self, NodePtr, PtrHandler},
     runtime::{
         EventExecutionContext,
         event::{EventSink, SimLifecycle},
@@ -81,7 +81,7 @@ impl NetEvents {
 #[derive(Debug)]
 pub struct HandlerActivationEvent {
     /// The receiving handler
-    pub handler: HandlerPtr,
+    pub handler: PtrHandler,
     /// The message
     pub msg: Message,
 }
@@ -110,12 +110,18 @@ pub enum NodeLifcycleEventKind {
     Startup,
     /// When a node is shutdown, usually at sim-end
     Shutdown,
+    /// Time Driver Wakeup
+    TimeDriverWakeup,
 }
 
 impl NodeLifecycleEvent {
     fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
         node::activate();
-        self.node.at_sim_start();
+        match self.kind {
+            NodeLifcycleEventKind::Startup => self.node.at_sim_start(),
+            NodeLifcycleEventKind::Shutdown => self.node.at_sim_end().unwrap(),
+            NodeLifcycleEventKind::TimeDriverWakeup => self.node.wakeup().unwrap(),
+        }
         node::deactivate().finish_non_exclusive(rt)
     }
 }

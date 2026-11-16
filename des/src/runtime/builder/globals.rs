@@ -52,7 +52,7 @@ impl Globals {
     }
 
     pub(crate) fn add_xnode(&self, node: NodePtr) {
-        self.xnodes.lock().expect("failed").push(node)
+        self.xnodes.lock().expect("failed").push(node);
     }
 
     pub(crate) fn add_cfg(&self, cfg: Cfg) {
@@ -83,7 +83,7 @@ impl Iterator for AllNodesIter<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.next_along_stack().or_else(|| {
-            assert!(self.stack.is_empty());
+            assert_eq!(self.stack, []);
             let next_root = self.remaining.first()?.clone();
             self.remaining = &self.remaining[1..];
             self.stack.push((

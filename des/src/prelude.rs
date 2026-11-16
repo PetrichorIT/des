@@ -44,7 +44,7 @@ pub use crate::module::ModuleRef;
 
 pub use crate::module::{current, try_current};
 
-pub use crate::node::{Handler, HandlerId, HandlerPtr};
+pub use crate::node::{Handler, HandlerId, PtrHandler};
 pub use crate::node::{NodePtr, ProcessingCtx, Ptr, PtrDyn};
 
 pub use crate::ObjectPath;

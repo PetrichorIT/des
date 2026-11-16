@@ -33,6 +33,7 @@ impl<T: 'static> Ptr<T> {
     }
 
     /// Indicates whether a pair of `Ptr` point to the same instance of `T`.
+    #[must_use]
     pub fn ptr_eq(lhs: &Self, rhs: &Self) -> bool {
         lhs.container == rhs.container
     }
@@ -41,11 +42,13 @@ impl<T: 'static> Ptr<T> {
     ///
     /// This is a weaker guarntee than `Ptr::ptr_eq` as they may still point
     /// to different associated objects.
+    #[must_use]
     pub fn same_node<U: 'static>(lhs: &Self, rhs: &Ptr<U>) -> bool {
         lhs.container().shared == rhs.container().shared
     }
 
     /// Returns a handle to the node, the object is attached to.
+    #[must_use]
     pub fn node(&self) -> NodePtr {
         self.container().node()
     }
@@ -53,6 +56,7 @@ impl<T: 'static> Ptr<T> {
     // # Public
 
     /// NEW NEW NEW
+    #[must_use]
     pub fn new(object: T) -> Self {
         let shared = Shared::create();
         Self::new_with(object, Box::into_raw(shared))
@@ -81,6 +85,7 @@ impl<T: 'static> Ptr<T> {
     /// Retrives an object of type `U` attached to the same node as this `Ptr`
     ///
     /// See [`NodePtr::get_object`] for more information.
+    #[must_use]
     pub fn get_object<U: 'static>(&self) -> Option<Ptr<U>> {
         self.container().get_object()
     }
@@ -88,16 +93,26 @@ impl<T: 'static> Ptr<T> {
     /// Retrives all objects of type `U` attached to the same node as this `Ptr`
     ///
     /// See [`NodePtr::get_objects`] for more information.
+    #[must_use]
     pub fn get_objects<U: 'static>(&self) -> Vec<Ptr<U>> {
         self.container().get_objects()
     }
 
     /// Untypes the `Ptr` as `dyn Handler`.
-    pub fn as_handler(&self) -> PtrDyn<dyn Handler>
+    #[must_use]
+    pub fn as_handler(&self) -> PtrHandler
     where
         T: Handler,
     {
         self.cast::<dyn Handler>(|v| v)
+    }
+}
+
+impl<T: Handler> Ptr<T> {
+    /// The ID under which this handler is registered, if it is registered.
+    #[must_use]
+    pub fn registration(&self) -> Option<HandlerId> {
+        self.container().registration().cloned()
     }
 }
 
@@ -107,6 +122,12 @@ impl<T: 'static> Deref for Ptr<T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
         &self.container().value
+    }
+}
+
+impl<T> AsRef<Ptr<T>> for Ptr<T> {
+    fn as_ref(&self) -> &Ptr<T> {
+        self
     }
 }
 
@@ -172,7 +193,7 @@ impl<T: 'static> From<T> for Ptr<T> {
 //
 
 /// The most common `PtrDyn` for the trait `Handler`;
-pub type HandlerPtr = PtrDyn<dyn Handler>;
+pub type PtrHandler = PtrDyn<dyn Handler>;
 
 /// An indirect `Ptr`. Peforms mostly the same functions as `Ptr<T>` with the difference
 /// that `T` can refer to a inner value `S` if `&S` is coercable to `&T`. This
@@ -201,6 +222,7 @@ impl<T: ?Sized> PtrDyn<T> {
     /// Retrieves the underlying real pointer to a concrete type `U`.
     ///
     /// If the provided type `U` is not the underlying type, returns `None`.
+    #[must_use]
     pub fn typed<U>(&self) -> Option<Ptr<U>> {
         Container::upcast(&self.container).map(|container| Ptr { container })
     }
@@ -208,6 +230,7 @@ impl<T: ?Sized> PtrDyn<T> {
     /// Recasts this coerced pointer to another coreced pointer `R`. This requires knowledge
     /// of the real underlying type `U`. Returns `None` if the wrong underlying type is provided.
     /// To support the coercing, a identy coercing functionc `f` is required.
+    #[must_use]
     pub fn recast<U: 'static, R: ?Sized>(&self, f: impl FnOnce(&U) -> &R) -> Option<PtrDyn<R>> {
         self.typed::<U>().map(|ptr| ptr.cast(f))
     }
@@ -226,6 +249,7 @@ impl<T: ?Sized> PtrDyn<T> {
     }
 
     /// The node this handler is attached to.
+    #[must_use]
     pub fn node(&self) -> NodePtr {
         NodePtr::from_raw(self.container_header().shared)
     }
@@ -240,6 +264,7 @@ impl<T: ?Sized> PtrDyn<T> {
     /// Retrives an object of type `U` attached to the same node as this `Ptr`
     ///
     /// See [`NodePtr::get_object`] for more information.
+    #[must_use]
     pub fn get_object<U: 'static>(&self) -> Option<Ptr<U>> {
         self.container_header().get_object()
     }
@@ -247,14 +272,23 @@ impl<T: ?Sized> PtrDyn<T> {
     /// Retrives all objects of type `U` attached to the same node as this `Ptr`
     ///
     /// See [`NodePtr::get_objects`] for more information.
+    #[must_use]
     pub fn get_objects<U: 'static>(&self) -> Vec<Ptr<U>> {
         self.container_header().get_objects()
+    }
+
+    /// TODO: Doc
+    pub(crate) fn as_mut(&mut self) -> &mut T {
+        // SAFETY:
+        // Caller must ensure that T is exclusive
+        unsafe { &mut *self.ptr.cast_mut() }
     }
 }
 
 impl PtrDyn<dyn Handler> {
     /// Retrieves the currently active handler.
     /// Returns `None` if there is no handler active.
+    #[must_use]
     pub fn current() -> Option<Self> {
         NodePtr::current().and_then(|v| v.active_handler())
     }
@@ -270,6 +304,14 @@ impl PtrDyn<dyn Handler> {
             container: ContainerPtrShared::from_ptr(href.ptr),
             ptr: href.dyn_ptr,
         }
+    }
+}
+
+impl<T: Handler> PtrDyn<T> {
+    /// The ID under which this handler is registered, if it is registered.
+    #[must_use]
+    pub fn registration(&self) -> Option<HandlerId> {
+        self.container_header().registration().cloned()
     }
 }
 
@@ -296,7 +338,9 @@ impl<T: ?Sized> Clone for PtrDyn<T> {
 
 impl<T: ?Sized> Debug for PtrDyn<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PtrDyn").field("dyn", &self.ptr).finish()
+        f.debug_struct("PtrDyn")
+            .field("dyn", &self.ptr)
+            .finish_non_exhaustive()
     }
 }
 

@@ -1,9 +1,11 @@
-use std::sync::LazyLock;
+use std::error::Error as StdError;
+use std::sync::{Arc, LazyLock};
 
+use crate::Error;
 use crate::{
     message::Message,
-    node::{HandlerPtr, NodePtr, ProcessingCtx},
-    runtime::{EventExecutionContext, HandlerActivationEvent, NetEvents},
+    node::{NodePtr, ProcessingCtx, PtrHandler},
+    runtime::{EventExecutionContext, Globals, HandlerActivationEvent, NetEvents},
     time::SimTime,
 };
 
@@ -46,7 +48,7 @@ pub fn current() -> NodePtr {
     try_current().expect(ERR_NO_CURRENT_NODE)
 }
 
-const ERR_NO_CURRENT_NODE: &'static str =
+const ERR_NO_CURRENT_NODE: &str =
     "cannot retrieve current node context, no node currently in scope";
 
 /// Retuns a handle to the context of the current node if some exists.
@@ -59,15 +61,18 @@ pub fn try_current() -> Option<NodePtr> {
     NodePtr::current()
 }
 
-/// TODO: Doc
+/// Returns the processing context for the current handler activation.
+///
+/// # Panics
+///
+/// This function panics, if no handler is currently active.
 #[must_use]
 #[track_caller]
 pub fn ctx() -> ProcessingCtx {
     current().active_ctx().expect(ERR_NO_CURRENT_CTX)
 }
 
-const ERR_NO_CURRENT_CTX: &'static str =
-    "cannot retrieve processing context, no node handler active";
+const ERR_NO_CURRENT_CTX: &str = "cannot retrieve processing context, no node handler active";
 
 /// Schedule a node activation to be executed at the given time.
 ///
@@ -85,16 +90,65 @@ pub fn schedule_node_activation(msg: Message, time: SimTime) {
     schedule_node_activation_with_handler(
         msg,
         time,
-        HandlerPtr::current().expect("must be current"),
+        PtrHandler::current().expect("must be current"),
     );
 }
 
 /// TODO: Doc
 #[track_caller]
-pub fn schedule_node_activation_with_handler(msg: Message, time: SimTime, handler: HandlerPtr) {
+pub fn schedule_node_activation_with_handler(msg: Message, time: SimTime, handler: PtrHandler) {
     tracing::trace!(target: "core", "scheduled {time} {:?}", handler);
     NODE_CTX.schedule_event(
         NetEvents::HandlerActviationEvent(HandlerActivationEvent { handler, msg }),
         time,
     );
+}
+
+/// Low-level event scheduling
+#[track_caller]
+pub fn schedule_event(events: NetEvents, time: SimTime) {
+    NODE_CTX.schedule_event(events, time);
+}
+
+/// Returns the globals of the runtime.
+///
+/// > *This function should only be called within the simulation*
+///
+/// # Panics
+///
+/// This function panics if the no runtime is currently active.
+/// Note that a runtime is active if a instance of [`Sim`](super::Sim) exists.
+#[must_use]
+#[track_caller]
+pub fn globals() -> Arc<Globals> {
+    current().globals()
+}
+
+/// Reports an error that will fail the current simulation. This will
+/// NOT terminate the simulation, but rather report the error at the end
+/// of the simulation.
+///
+/// > *This function should only be called within the simulation*
+///
+/// # Panics
+///
+/// This function panics if the no runtime is currently active.
+/// Note that a runtime is active if a instance of [`Sim`](super::Sim) exists.
+#[track_caller]
+pub fn report<E: Into<Box<dyn StdError + Send + Sync>>>(e: E) {
+    NODE_CTX.report_error(Error::other(e));
+}
+
+/// Fail the current simulation with the given error. This will terminate
+/// the simulation after the current event has finished executing.
+///
+/// > *This function should only be called within the simulation*
+///
+/// # Panics
+///
+/// This function panics if the no runtime is currently active.
+/// Note that a runtime is active if a instance of [`Sim`](super::Sim) exists.
+#[track_caller]
+pub fn fail<E: Into<Box<dyn StdError + Send + Sync>>>(e: E) {
+    NODE_CTX.report_failure(Error::other(e));
 }

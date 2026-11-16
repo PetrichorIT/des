@@ -1,12 +1,15 @@
+use std::sync::Arc;
+
 use des_sync_utils::SwapLock;
 
 use crate::{
-    Error, ObjectPath,
+    Error, Failure, ObjectPath,
     module::{Prop, PropType, Props, RawProp},
     node::{
-        HandlerPtr, ProcessingCtx,
+        ProcessingCtx, PtrHandler,
         mem::{Ptr, shared::Shared},
     },
+    runtime::Globals,
 };
 
 /// A pointer that refers to a node specically
@@ -21,6 +24,8 @@ impl NodePtr {
     fn shared(&self) -> &Shared {
         unsafe { &*self.shared }
     }
+
+    #[allow(clippy::mut_from_ref)]
     fn shared_mut(&self) -> &mut Shared {
         unsafe { &mut *self.shared }
     }
@@ -35,6 +40,7 @@ impl NodePtr {
     }
 
     /// Creates a new raw node without name or props.
+    #[must_use]
     pub fn create() -> Self {
         Self::from_raw(Box::into_raw(Shared::create()))
     }
@@ -50,16 +56,35 @@ impl NodePtr {
     }
 
     pub(crate) fn at_sim_start(&self) {
-        self.shared_mut().at_sim_start()
+        self.shared_mut().at_sim_start();
+    }
+
+    pub(crate) fn at_sim_end(&self) -> Result<(), Failure> {
+        self.shared_mut().at_sim_end()
+    }
+
+    pub(crate) fn wakeup(&self) -> Result<(), Failure> {
+        self.shared_mut().wakeup()
     }
 
     /// Returns the `ObjectPath` of this node.
+    #[must_use]
     pub fn path(&self) -> ObjectPath {
         self.shared().path()
     }
 
-    pub(crate) fn set_name(&self, name: ObjectPath) {
-        self.shared_mut().set_path(name);
+    pub(crate) fn set_path(&self, path: ObjectPath) {
+        self.shared_mut().set_path(path);
+    }
+
+    /// Returns the `ObjectPath` of this node.
+    #[must_use]
+    pub fn globals(&self) -> Arc<Globals> {
+        self.shared().globals()
+    }
+
+    pub(crate) fn set_globals(&self, globals: &Arc<Globals>) {
+        self.shared_mut().set_globals(globals);
     }
 
     /// Returns a handle to a typed property on this module.
@@ -95,6 +120,7 @@ impl NodePtr {
     /// # let node = NodePtr::create();
     /// let sid = node.prop_raw("sid").as_value();
     /// ```
+    #[must_use]
     pub fn prop_raw(&self, key: &str) -> RawProp {
         self.shared_mut().prop_raw(key)
     }
@@ -102,6 +128,7 @@ impl NodePtr {
     /// Returns the keys to all available props.
     ///
     /// See [`Prop`] for more information.
+    #[must_use]
     pub fn prop_keys(&self) -> Vec<String> {
         self.shared().prop_keys()
     }
@@ -124,6 +151,7 @@ impl NodePtr {
     /// # node.attach(&Ptr::new(IPv4Table));
     /// node.get_object::<IPv4Table>().unwrap();
     /// ```
+    #[must_use]
     pub fn get_object<T: 'static>(&self) -> Option<Ptr<T>> {
         self.shared().get_object()
     }
@@ -138,10 +166,11 @@ impl NodePtr {
     ///
     /// # let node = NodePtr::create();
     /// # node.attach(&Ptr::new(P2PGate));
-    /// let gates = node.get_objects::<P2PGate>().unwrap();
+    /// let gates = node.get_objects::<P2PGate>();
     /// ```
-    pub fn get_objects<T: 'static>(&self) -> Option<Ptr<T>> {
-        self.shared().get_object()
+    #[must_use]
+    pub fn get_objects<T: 'static>(&self) -> Vec<Ptr<T>> {
+        self.shared().get_objects()
     }
 
     /// Attaches an object to the node.
@@ -154,12 +183,14 @@ impl NodePtr {
     /// Returns the currently active handler of this node.
     ///
     /// If the node is not active, returns `None`.
-    pub fn active_handler(&self) -> Option<HandlerPtr> {
+    #[must_use]
+    pub fn active_handler(&self) -> Option<PtrHandler> {
         self.shared_mut().active_handler()
     }
 
     /// Retrieves the processing context associated with the current
     /// handler activation
+    #[must_use]
     pub fn active_ctx(&self) -> Option<ProcessingCtx> {
         self.shared_mut().active_ctx()
     }

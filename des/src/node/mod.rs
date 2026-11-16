@@ -18,15 +18,10 @@
 //!
 //! ** Event execution **
 //!
-//! The execution cycle can start at any Ptr<T>. To communicate with asscoiated attachments, either use get_object/call
-//! for direct access (ensure borrow rules, thus &T only) OR schedule are call (MSG). This queuing behaviour is manged
-//! via the ProcSourceCtx in Shared. The initiaing Ptr<T> handles the queue work.
-//!
-//! Use PtrHeadless for an entry-less start (requires a default-start point)
-//!
-//! ** Common information **
-//!
-//! Can be stored in Shared (by ensure sync is right)
+//! The execution cycle can start at any Ptr<T>. To communicate with asscoiated attachments,
+//! either use `get_object` / `call` for direct access (ensure borrow rules, thus &T only) OR schedule
+//! are call (MSG). This queuing behaviour is manged via the `PSCtx` in Shared.
+//! The initiaing Ptr<T> handles the queue work.
 //!
 
 // TODO:

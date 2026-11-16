@@ -2,7 +2,7 @@ use crate::{
     Error, ErrorKind, Failure,
     gate::Connection,
     module::{DummyModule, MOD_CTX, ModuleContext, try_current},
-    node,
+    node::{self, PtrHandler},
     prelude::{GateRef, Message, Module, ModuleRef, ObjectPath},
     runtime::{
         bench::Profiler, event::FutureEventSet, limit::RuntimeLimit, result::RuntimeResult,
@@ -583,7 +583,7 @@ impl<A: SimLifecycle> Sim<A> {
         // (2.2) XNODE
 
         let xnodes = self.xnodes.lock().expect("failed").clone();
-        for node in xnodes.iter() {
+        for node in xnodes {
             node::activate();
             node.at_sim_start();
             let ctx = node::deactivate();
@@ -630,6 +630,22 @@ impl<A: SimLifecycle> Sim<A> {
         }
         error.append(&mut self.error);
 
+        // (2.2) XNODE
+
+        let xnodes = self.xnodes.lock().expect("failed").clone();
+        for node in xnodes {
+            node::activate();
+            error.extend(
+                node.at_sim_end()
+                    .map_err(Failure::into_inner)
+                    .err()
+                    .unwrap_or(Vec::new()),
+            );
+            let ctx = node::deactivate();
+            ctx.finish_non_exclusive(self)?;
+        }
+        error.append(&mut self.error);
+
         let _ = take_hook();
         if error.is_empty() {
             Ok(())
@@ -650,6 +666,21 @@ impl<A: SimLifecycle> Sim<A> {
         };
 
         self.add_event(NetEvents::MessageExitingConnection(event), time);
+    }
+
+    /// TODO: Doc
+    pub fn dispatch_message_to(
+        &mut self,
+        msg: impl Into<Message>,
+        handler: PtrHandler,
+        time: SimTime,
+    ) {
+        let event = HandlerActivationEvent {
+            handler,
+            msg: msg.into(),
+        };
+
+        self.add_event(NetEvents::HandlerActviationEvent(event), time);
     }
 
     ///
