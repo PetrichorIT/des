@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use des_sync_utils::SwapLock;
+use tokio::task::JoinHandle;
 
 use crate::{
     Error, Failure, ObjectPath,
-    module::{Prop, PropType, Props, RawProp},
+    module::{Prop, PropType, Props, RawProp, UnwindBehaviour},
     node::{
         ProcessingCtx, PtrHandler,
         mem::{Ptr, shared::Shared},
@@ -16,6 +17,14 @@ use crate::{
 #[derive(Debug)]
 pub struct NodePtr {
     shared: *mut Shared,
+}
+
+#[must_use]
+pub(crate) struct NodeActiveGuard;
+impl Drop for NodeActiveGuard {
+    fn drop(&mut self) {
+        ACTIVE_NODE.swap(&mut None)
+    }
 }
 
 static ACTIVE_NODE: SwapLock<Option<NodePtr>> = SwapLock::new(None);
@@ -50,9 +59,9 @@ impl NodePtr {
         ACTIVE_NODE.read().clone()
     }
 
-    pub(crate) fn set_currently_active(mut ptr: Option<NodePtr>) -> Option<NodePtr> {
-        ACTIVE_NODE.swap(&mut ptr);
-        ptr
+    pub(crate) fn set_currently_active(ptr: NodePtr) -> NodeActiveGuard {
+        ACTIVE_NODE.swap(&mut Some(ptr));
+        NodeActiveGuard
     }
 
     pub(crate) fn at_sim_start(&self) {
@@ -77,7 +86,7 @@ impl NodePtr {
         self.shared_mut().set_path(path);
     }
 
-    /// Returns the `ObjectPath` of this node.
+    /// Returns the `Globals` of this node.
     #[must_use]
     pub fn globals(&self) -> Arc<Globals> {
         self.shared().globals()
@@ -85,6 +94,17 @@ impl NodePtr {
 
     pub(crate) fn set_globals(&self, globals: &Arc<Globals>) {
         self.shared_mut().set_globals(globals);
+    }
+
+    /// Returns the `UnwindBeahviour` of this node.
+    #[must_use]
+    pub fn unwind_behaviour(&self) -> UnwindBehaviour {
+        self.shared().unwind_behaviour()
+    }
+
+    /// Set the unwind behaviour from this moment forward
+    pub fn set_unwind_behaviour(&self, unwind_behaviour: UnwindBehaviour) {
+        self.shared_mut().set_unwind_behaviour(unwind_behaviour);
     }
 
     /// Returns a handle to a typed property on this module.
@@ -193,6 +213,11 @@ impl NodePtr {
     #[must_use]
     pub fn active_ctx(&self) -> Option<ProcessingCtx> {
         self.shared_mut().active_ctx()
+    }
+
+    /// Schedules a tokio threat to be joined
+    pub fn join(&self, handle: JoinHandle<()>) {
+        self.shared_mut().join(handle);
     }
 
     // TBD:

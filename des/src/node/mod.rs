@@ -33,6 +33,7 @@ mod api;
 mod handler;
 mod mem;
 
+pub mod signal;
 pub mod timer;
 
 pub use self::api::*;

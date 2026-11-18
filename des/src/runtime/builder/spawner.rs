@@ -295,6 +295,7 @@ impl<'a, A> Spawner<'a, A> {
     }
 
     /// See [`SimBuilder::gate`].
+    #[track_caller]
     pub fn gate(&mut self, path: impl Into<ObjectPath>, gate: &str) -> GateRef {
         // FIXME: this alloc of vec is unnecessary, but maybe the compiler figures that out
         // TODO: check that

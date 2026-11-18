@@ -3,7 +3,7 @@
 use crate::{
     message::Message,
     module::Module,
-    node::{Handler, ProcessingCtx},
+    node::{self, Handler, ProcessingCtx},
     prelude::current,
     runtime::IntoModuleTree,
 };
@@ -423,25 +423,22 @@ cfg_async! {
 
     impl Handler for AsyncHandler {
         fn at_sim_start(&mut self, _: ProcessingCtx) {
-            tracing::info!("at_sim_start");
+            let rx = self.rx.take().unwrap_or_else(|| {
+                let (tx, rx) = mpsc::channel(8);
+                self.tx = tx;
+                rx
+            });
 
-           let rx = self.rx.take().unwrap_or_else(|| {
-               let (tx, rx) = mpsc::channel(8);
-               self.tx = tx;
-               rx
-           });
+            let fut = (self.generator)(rx);
+            let fut = async move {
+                fut.await;
+            };
 
-           let fut = (self.generator)(rx);
-           let fut = async move {
-               fut.await;
-           };
-
-           if self.require_join {
-               // current().join(tokio::spawn(fut));
-               tokio::spawn(fut);
-           } else {
-               tokio::spawn(fut);
-           }
+            if self.require_join {
+                node::current().join(tokio::spawn(fut));
+            } else {
+                tokio::spawn(fut);
+            }
        }
 
         fn receive(&self, _: ProcessingCtx, msg: Message) -> Result<(), crate::Error>{

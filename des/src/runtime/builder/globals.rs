@@ -25,11 +25,22 @@ impl Globals {
         f(&self.roots.lock().expect("failed"))
     }
 
+    pub(crate) fn xwith<R>(&self, f: impl FnOnce(&Vec<NodePtr>) -> R) -> R {
+        f(&self.xnodes.lock().expect("failed"))
+    }
+
     /// Returns a handle to a module from the global scope.
     /// This can be used to access arbitrary modules, independent of the current execution context.
     #[must_use]
     pub fn get(&self, path: impl AsRef<str>) -> Option<ModuleRef> {
         self.with(|mods| mods.get(path.as_ref()))
+    }
+
+    /// Returns a handle to a module from the global scope.
+    /// This can be used to access arbitrary modules, independent of the current execution context.
+    #[must_use]
+    pub fn xget(&self, path: impl AsRef<str>) -> Option<NodePtr> {
+        self.xwith(|mods| mods.iter().find(|n| n.path() == path.as_ref()).cloned())
     }
 
     /// Returns the directory path of the

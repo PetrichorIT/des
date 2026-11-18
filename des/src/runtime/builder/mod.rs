@@ -10,6 +10,7 @@ use crate::{
     gate::{GateClusterRef, GateRef},
     module::{Cfg, ModuleRef, Props, UnwindBehaviour},
     node::{Handler, HandlerId, NodePtr, Ptr},
+    p2p::PointToPointDevice,
     processing::ProcessingStack,
     runtime::{
         IntoModuleTree, RunParameters, State, bench::Profiler, event::FutureEventSet,
@@ -163,6 +164,11 @@ impl<A> SimBuilder<A> {
         self.globals.get(path)
     }
 
+    /// Retrieves a node.
+    pub fn xget(&self, path: impl AsRef<str>) -> Option<NodePtr> {
+        self.globals.xget(path)
+    }
+
     /// Sets the default processing stack for the simulation.
     ///
     /// Note that this will only affect calls of `node` after
@@ -296,6 +302,16 @@ impl<A> SimBuilder<A> {
         Spawner::new_at_buildtime(path.into(), self).gate("", gate)
     }
 
+    /// XGATE
+    pub fn xgate(&mut self, path: impl Into<ObjectPath>, gate: &str) -> Ptr<PointToPointDevice> {
+        let path = path.into();
+        let Some(node) = self.xget(&path) else {
+            panic!("cannot create gate '{path}.{gate}', because node '{path}' does not exist")
+        };
+
+        node.gate(gate).unwrap_or_else(|| node.create_gate(gate))
+    }
+
     /// Creates an abstrract gate on a already created module.
     ///
     /// The module will be defined `path` and the abstract gate will be in the namespace `gate`.
@@ -390,12 +406,14 @@ impl<A> SimBuilder<A> {
     }
 
     /// XNODE
+    #[track_caller]
     pub fn xnode(&mut self, path: impl Into<ObjectPath>) -> NodeBuilder {
         NodeBuilder::new(path.into(), self)
     }
 
     /// XNODE
     #[allow(clippy::missing_panics_doc)]
+    #[track_caller]
     pub fn xnode_simple<U: Handler>(&mut self, path: impl Into<ObjectPath>, handler: U) -> Ptr<U> {
         NodeBuilder::new(path.into(), self)
             .attach("", Ptr::new(handler))
@@ -431,8 +449,22 @@ pub struct NodeBuilder {
 }
 
 impl NodeBuilder {
+    #[track_caller]
     pub(crate) fn new<A>(path: ObjectPath, builder: &SimBuilder<A>) -> Self {
+        assert!(
+            builder.xget(path.as_ref()).is_none(),
+            "cannot create node '{path}', node already exists"
+        );
+
         let node = NodePtr::create();
+
+        if let Some(parent) = path.nonzero_parent() {
+            if builder.xget(parent.as_ref()).is_none() {
+                panic!(
+                    "cannot create node '{path}', since parent node '{parent}' is required, but does not exist"
+                );
+            };
+        }
 
         let mut props = Props::default();
         let path_parts = path.as_str().split('.').collect::<Vec<_>>();
@@ -441,6 +473,8 @@ impl NodeBuilder {
         node.set_path(path);
         node.set_globals(&builder.globals);
         node.set_props(props);
+        node.set_unwind_behaviour(builder.cfg.default_unwind_behavior);
+
         builder.globals.add_xnode(node.clone());
         NodeBuilder { node }
     }

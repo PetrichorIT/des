@@ -2,7 +2,7 @@ use crate::{
     Error, ErrorKind, Failure,
     gate::Connection,
     module::{DummyModule, MOD_CTX, ModuleContext, try_current},
-    node::{self, PtrHandler},
+    node::{self, NodePtr, PtrHandler},
     prelude::{GateRef, Message, Module, ModuleRef, ObjectPath},
     runtime::{
         bench::Profiler, event::FutureEventSet, limit::RuntimeLimit, result::RuntimeResult,
@@ -434,7 +434,7 @@ impl<A: SimLifecycle> Sim<A> {
     /// function will panic.
     ///
     pub fn add_event(&mut self, event: impl Into<NetEvents>, time: SimTime) {
-        self.future_event_set.add(time, event);
+        self.future_event_set.add(time, event.into());
         self.param.event_id += 1;
     }
 }
@@ -669,18 +669,18 @@ impl<A: SimLifecycle> Sim<A> {
     }
 
     /// TODO: Doc
-    pub fn dispatch_message_to(
+    pub fn schedule_message_to(
         &mut self,
         msg: impl Into<Message>,
         handler: PtrHandler,
         time: SimTime,
     ) {
-        let event = HandlerActivationEvent {
+        let event = HandlerMessageReceiveEvent {
             handler,
             msg: msg.into(),
         };
 
-        self.add_event(NetEvents::HandlerActviationEvent(event), time);
+        self.add_event(NetEvents::HandlerMessageReceiveEvent(event), time);
     }
 
     ///
@@ -715,6 +715,19 @@ fn panic_hook(info: &PanicHookInfo) {
         }
 
         report_panic(&current, info);
+    } else if let Some(current) = node::try_current() {
+        if let Some(location) = info.location() {
+            eprintln!(
+                "node '{}' panicked at {}:{}:{} after {}",
+                current.path(),
+                location.file(),
+                location.line(),
+                location.column(),
+                SimTime::now()
+            );
+        }
+
+        report_nodes_panic(&current, info);
     } else {
         eprintln!("thread 'main' panicked:");
     }
@@ -746,6 +759,23 @@ fn report_panic(handle: &ModuleContext, info: &PanicHookInfo) {
         handle.exec().report_failure(error);
     } else {
         handle.exec().report_error(error);
+    }
+}
+
+fn report_nodes_panic(handle: &NodePtr, info: &PanicHookInfo) {
+    let behaviour = handle.unwind_behaviour();
+    if behaviour.ignore_panics {
+        println!("< ig ori");
+        return;
+    }
+
+    let payload = into_payload_box(info);
+    let error = Error::new_current(ErrorKind::ModulePanic(payload));
+
+    if behaviour.on_panic_abort {
+        node::exec().report_failure(error);
+    } else {
+        node::exec().report_error(error);
     }
 }
 

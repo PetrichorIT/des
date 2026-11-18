@@ -56,6 +56,15 @@ require!(des::module::Signal: Send);
 require!(des::module::UnwindBehaviour: Send + Sync);
 require!(des::module::SignalCode: Send + Sync);
 
+require!(des::node::HandlerId: Send + Sync);
+require!(des::node::ProcessingCtx: Send + Sync);
+require!(des::node::PtrHandler: Send + Sync);
+
+require!(des::node::signal::Signal: Send);
+require!(des::node::signal::SignalCode: Send + Sync);
+require!(des::node::signal::SignalSubscriptionScope: Send + Sync);
+require!(des::node::signal::SignalTx: Send);
+
 require!(des::time::SimTime: Send + Sync);
 require!(des::time::Duration: Send + Sync);
 require!(des::time::MissedTickBehavior: Send + Sync);

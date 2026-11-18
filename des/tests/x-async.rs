@@ -42,12 +42,12 @@ fn quasai_sync_non_blocking() {
     let root = root.get_object::<QuasaiSyncModule>().unwrap().as_handler();
     let other = other.get_object::<QuasaiSyncModule>().unwrap().as_handler();
 
-    rt.dispatch_message_to(Message::default().with_id(1), root.clone(), SimTime::ZERO);
-    rt.dispatch_message_to(Message::default().with_id(2), root, SimTime::ZERO);
+    rt.schedule_message_to(Message::default().with_id(1), root.clone(), SimTime::ZERO);
+    rt.schedule_message_to(Message::default().with_id(2), root, SimTime::ZERO);
 
-    rt.dispatch_message_to(Message::default().with_id(1), other.clone(), SimTime::ZERO);
-    rt.dispatch_message_to(Message::default().with_id(2), other.clone(), SimTime::ZERO);
-    rt.dispatch_message_to(Message::default().with_id(3), other, SimTime::ZERO);
+    rt.schedule_message_to(Message::default().with_id(1), other.clone(), SimTime::ZERO);
+    rt.schedule_message_to(Message::default().with_id(2), other.clone(), SimTime::ZERO);
+    rt.schedule_message_to(Message::default().with_id(3), other, SimTime::ZERO);
 
     let result = rt.run();
     assert!(result.error.is_none());
@@ -90,10 +90,10 @@ fn worker_task() {
 
     let worker = node.get_object::<WorkerTaskNode>().unwrap().as_handler();
     let mut rt = sim.build();
-    rt.dispatch_message_to(Message::default().with_id(2), worker.clone(), 1.0.into());
-    rt.dispatch_message_to(Message::default().with_id(3), worker.clone(), 2.0.into());
-    rt.dispatch_message_to(Message::default().with_id(4), worker.clone(), 3.0.into());
-    rt.dispatch_message_to(Message::default().with_id(5), worker.clone(), 4.0.into());
+    rt.schedule_message_to(Message::default().with_id(2), worker.clone(), 1.0.into());
+    rt.schedule_message_to(Message::default().with_id(3), worker.clone(), 2.0.into());
+    rt.schedule_message_to(Message::default().with_id(4), worker.clone(), 3.0.into());
+    rt.schedule_message_to(Message::default().with_id(5), worker.clone(), 4.0.into());
 
     let result = rt.run();
     assert!(result.error.is_none());
@@ -151,17 +151,17 @@ fn mutiple_active_tasks() {
 
     let mut rt = sim.seeded(123).build();
 
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(1),
         handler.clone(),
         SimTime::ZERO,
     );
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(2),
         handler.clone(),
         SimTime::ZERO,
     );
-    rt.dispatch_message_to(Message::default().with_kind(42), handler, SimTime::ZERO);
+    rt.schedule_message_to(Message::default().with_kind(42), handler, SimTime::ZERO);
 
     let result = rt.run();
     assert!(result.error.is_none());
@@ -257,12 +257,12 @@ fn one_node_timers() {
 
     let mut rt = sim.seeded(123).build();
 
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(1).with_kind(1),
         handler.clone(),
         SimTime::ZERO,
     );
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(2).with_kind(2),
         handler,
         SimTime::from_duration(Duration::new(2, 0)),
@@ -315,12 +315,12 @@ fn one_module_delayed_recv() {
 
     let mut rt = sim.seeded(123).build();
 
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(1).with_kind(2),
         handler.clone(),
         SimTime::ZERO,
     );
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(2).with_kind(2),
         handler,
         SimTime::from_duration(Duration::new(2, 0)),
@@ -350,12 +350,12 @@ fn mutiple_module_delayed_recv() {
     //  |0  |1  |2  |3  |4  |5  |6
     //       <ID=1_>
     //          ....<ID=2_>
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(1).with_kind(2),
         gate_a.clone(),
         SimTime::from_duration(Duration::new(1, 0)),
     );
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(2).with_kind(2),
         gate_a,
         SimTime::from_duration(Duration::new(2, 0)),
@@ -365,12 +365,12 @@ fn mutiple_module_delayed_recv() {
     //  |0  |1  |2  |3  |4  |5  |6
     //      <ID>
     //          <ID=20>
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(10).with_kind(1),
         gate_b.clone(),
         SimTime::from_duration(Duration::new(1, 0)),
     );
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(20).with_kind(2),
         gate_b,
         SimTime::from_duration(Duration::new(2, 0)),
@@ -400,28 +400,28 @@ fn semaphore_in_waiting_task() {
 
     let mut rt = sim.seeded(123).build();
 
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(1).with_kind(2),
         gate_a.clone(),
         SimTime::from_duration(Duration::new(1, 0)),
     );
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(2).with_kind(3),
         gate_a,
         SimTime::from_duration(Duration::new(2, 0)),
     );
 
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(10).with_kind(2),
         gate_b.clone(),
         SimTime::from_duration(Duration::new(1, 0)),
     );
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(20).with_kind(2),
         gate_b.clone(),
         SimTime::from_duration(Duration::new(2, 0)),
     );
-    rt.dispatch_message_to(
+    rt.schedule_message_to(
         Message::default().with_id(20).with_kind(1),
         gate_b,
         SimTime::from_duration(Duration::new(3, 0)),

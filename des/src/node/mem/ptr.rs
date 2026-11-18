@@ -9,7 +9,7 @@ use crate::{
     Error,
     message::Message,
     node::{
-        Handler, HandlerId,
+        Handler, HandlerId, ProcessingCtx,
         mem::{
             container::{Container, ContainerPtrShared},
             node::NodePtr,
@@ -219,6 +219,12 @@ impl<T> Ptr<T> {
 }
 
 impl<T: ?Sized> PtrDyn<T> {
+    /// Indicates whether a pair of `Ptr` point to the same instance of `T`.
+    #[must_use]
+    pub fn ptr_eq<U: ?Sized>(lhs: &Self, rhs: &PtrDyn<U>) -> bool {
+        lhs.container == rhs.container
+    }
+
     /// Retrieves the underlying real pointer to a concrete type `U`.
     ///
     /// If the provided type `U` is not the underlying type, returns `None`.
@@ -293,10 +299,16 @@ impl PtrDyn<dyn Handler> {
         NodePtr::current().and_then(|v| v.active_handler())
     }
 
-    pub(crate) fn start_event_processing(&self, msg: Message) -> Result<(), Error> {
+    pub(crate) fn handle_activation(&self, f: impl FnOnce(ProcessingCtx)) -> Result<(), Error> {
         self.container_header()
             .shared_mut()
-            .start_event_processing(self.clone(), msg)
+            .handle_activation(self.clone(), f)
+    }
+
+    pub(crate) fn receive_message(&self, msg: Message) -> Result<(), Error> {
+        self.container_header()
+            .shared_mut()
+            .receive_message(self.clone(), msg)
     }
 
     pub(super) fn from_tree(href: &HandlerRef) -> Self {
@@ -340,114 +352,8 @@ impl<T: ?Sized> Debug for PtrDyn<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PtrDyn")
             .field("dyn", &self.ptr)
+            .field("node", &self.node().path())
+            .field("reg", &self.container_header().registration())
             .finish_non_exhaustive()
     }
 }
-
-// /// A untyped ptr to some handler
-// pub struct HandlerPtr {
-//     container: ContainerPtrShared<()>, // To ensure updates to shared are propagated
-//     id: HandlerId,
-//     dyn_ptr: *const dyn Handler,
-// }
-//
-// impl HandlerPtr {
-//     pub(crate) fn container_header(&self) -> &Container<()> {
-//         &self.container
-//     }
-//
-//     /// The registration of the handler on the current node.
-//     pub fn id(&self) -> HandlerId {
-//         self.id.clone()
-//     }
-//
-//     /// The node this handler is attached to.
-//     pub fn node(&self) -> NodePtr {
-//         NodePtr::from_raw(self.container_header().shared)
-//     }
-//
-//     /// Retrieves the currently active handler.
-//     /// Returns `None` if there is no handler active.
-//     pub fn current() -> Option<Self> {
-//         NodePtr::current().and_then(|v| v.active_handler())
-//     }
-//
-//     pub(super) fn from_ptr<T: Handler>(ptr: &Ptr<T>) -> Self {
-//         HandlerPtr {
-//             id: ptr.container().get_id_for_handler().unwrap(),
-//             container: ptr.container.cast(),
-//             dyn_ptr: &ptr.container().value,
-//         }
-//     }
-//
-//     pub(super) fn from_tree(href: &HandlerRef) -> Self {
-//         HandlerPtr {
-//             container: ContainerPtrShared::from_ptr(href.ptr),
-//             id: href.id.clone(),
-//             dyn_ptr: href.dyn_ptr,
-//         }
-//     }
-//
-//     pub(crate) fn start_event_processing(&self, msg: Message) -> Result<(), Error> {
-//         self.container_header()
-//             .shared_mut()
-//             .start_event_processing(self.clone(), msg)
-//     }
-//
-//     pub fn attach<U: 'static>(&self, ptr: &Ptr<U>) {
-//         self.container_header()
-//             .shared_mut()
-//             .group(ptr.container().shared_mut());
-//     }
-//
-//     /// Retrives an object of type `U` attached to the same node as this `Ptr`
-//     ///
-//     /// See [`NodePtr::get_object`] for more information.
-//     pub fn get_object<U: 'static>(&self) -> Option<Ptr<U>> {
-//         self.container_header().get_object()
-//     }
-//
-//     /// Retrives all objects of type `U` attached to the same node as this `Ptr`
-//     ///
-//     /// See [`NodePtr::get_objects`] for more information.
-//     pub fn get_objects<U: 'static>(&self) -> Vec<Ptr<U>> {
-//         self.container_header().get_objects()
-//     }
-//
-//     /// Casts the pointer to a concrete type `T`.
-//     ///
-//     /// If `T` is not the underlying type, returns `None`.
-//     pub fn typed<T: Handler>(&self) -> Option<Ptr<T>> {
-//         Container::upcast(&self.container).map(|container| Ptr { container })
-//     }
-// }
-//
-// unsafe impl Send for HandlerPtr {}
-// unsafe impl Sync for HandlerPtr {}
-//
-// impl Deref for HandlerPtr {
-//     type Target = dyn Handler;
-//     fn deref(&self) -> &Self::Target {
-//         unsafe { &*self.dyn_ptr }
-//     }
-// }
-//
-// impl Clone for HandlerPtr {
-//     fn clone(&self) -> Self {
-//         Self {
-//             id: self.id.clone(),
-//             container: self.container.clone(),
-//             dyn_ptr: self.dyn_ptr,
-//         }
-//     }
-// }
-//
-// // # Helpers
-//
-// impl Debug for HandlerPtr {
-//     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-//         f.debug_struct("HandlerPtr")
-//             .field("dyn", &self.dyn_ptr)
-//             .finish()
-//     }
-// }

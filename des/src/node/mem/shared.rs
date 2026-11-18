@@ -1,10 +1,13 @@
 use std::{
-    any::TypeId,
+    any::{Any, TypeId},
     cell::LazyCell,
     collections::VecDeque,
     fmt::Debug,
+    fs::{self, File},
+    io::{BufWriter, Write},
     mem,
     ops::Deref,
+    panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::{
         Arc, Weak,
@@ -12,15 +15,16 @@ use std::{
     },
 };
 
+use fxhash::FxHashMap;
 use tokio::{
     runtime::{Builder, RngSeed, Runtime},
-    task::{LocalSet, yield_now},
+    task::{JoinHandle, LocalSet, yield_now},
 };
 
 use crate::{
-    Error, Failure, ObjectPath,
+    Error, ErrorKind, Failure, JoinErrorKind, ObjectPath,
     message::Message,
-    module::{Prop, PropType, Props, RawProp},
+    module::{Prop, PropType, Props, RawProp, UnwindBehaviour},
     node, random,
     runtime::{Globals, NetEvents, NodeLifcycleEventKind, NodeLifecycleEvent},
     time::{Driver, SimTime, TimerSlot},
@@ -29,6 +33,7 @@ use crate::{
 use super::{
     super::{Handler, HandlerId},
     container::{Container, ContainerPtrOwned, ContainerPtrShared},
+    node::NodeActiveGuard,
     node::NodePtr,
     ptr::{Ptr, PtrHandler},
     tree::HandlerTree,
@@ -45,6 +50,7 @@ pub(crate) struct Shared {
     path: ObjectPath,
     props: Props,
     globals: Weak<Globals>,
+    unwind_behaviour: UnwindBehaviour,
 
     // # Event execution
     proc: ProcessingSourceCtx,
@@ -65,6 +71,7 @@ struct ProcessingSourceCtx {
     tasks: LocalSet,
     rt: LazyCell<Arc<Runtime>>,
     driver: Option<Driver>,
+    joining: Vec<JoinHandle<()>>,
 }
 
 #[derive(Debug)]
@@ -92,6 +99,7 @@ impl Shared {
             path: ObjectPath::default(),
             globals: Weak::new(),
             props: Props::default(),
+            unwind_behaviour: UnwindBehaviour::default(),
             proc: ProcessingSourceCtx {
                 pending: VecDeque::default(),
                 activation: None,
@@ -111,6 +119,7 @@ impl Shared {
                     )
                 }),
                 driver: Some(Driver::new()),
+                joining: Vec::new(),
             },
         })
     }
@@ -136,6 +145,16 @@ impl Shared {
     }
 
     #[inline]
+    pub(super) fn unwind_behaviour(&self) -> UnwindBehaviour {
+        self.unwind_behaviour
+    }
+
+    #[inline]
+    pub(super) fn set_unwind_behaviour(&mut self, unwind_behaviour: UnwindBehaviour) {
+        self.unwind_behaviour = unwind_behaviour;
+    }
+
+    #[inline]
     pub(super) fn prop<T: PropType>(&mut self, key: &str) -> Result<Prop<T>, Error> {
         self.props.get(key)
     }
@@ -156,14 +175,14 @@ impl Shared {
     }
 
     pub(super) fn register_object(&mut self, oref: ContainerPtrOwned) {
-        let prev = self.cnt.fetch_add(1, Ordering::SeqCst);
+        self.cnt.fetch_add(1, Ordering::SeqCst);
         self.objects.push(oref);
-        tracing::trace!(prev, "register obj  @ {:?}", ptr::from_ref(self));
+        // tracing::trace!(prev, "register obj  @ {:?}", ptr::from_ref(self));
     }
 
     pub(super) fn register_reference(&self) {
-        let prev = self.cnt.fetch_add(1, Ordering::SeqCst);
-        tracing::trace!(prev, "register ref  @ {:?}", ptr::from_ref(self));
+        self.cnt.fetch_add(1, Ordering::SeqCst);
+        // tracing::trace!(prev, "register ref  @ {:?}", ptr::from_ref(self));
     }
 
     pub(super) fn register_noderef(&self) {
@@ -193,7 +212,7 @@ impl Shared {
 
     pub(super) fn deregister_reference(&self) {
         let prev = self.cnt.fetch_sub(1, Ordering::SeqCst);
-        tracing::trace!(cnt = prev, "deregister ref @ {:?}", ptr::from_ref(self));
+        // tracing::trace!(cnt = prev, "deregister ref @ {:?}", ptr::from_ref(self));
 
         if prev == 1 {
             // FIXME: this is a dirty fix since self will be invalidated
@@ -311,6 +330,11 @@ impl Shared {
             .map(|leaf| Ptr::from_raw(leaf.as_shared()))
             .collect()
     }
+
+    pub(super) fn join(&mut self, handle: JoinHandle<()>) {
+        // assert(self is active)
+        self.proc.joining.push(handle);
+    }
 }
 
 impl Drop for Shared {
@@ -331,10 +355,6 @@ impl Drop for Shared {
         }
     }
 }
-
-//
-// # Debugging
-//
 
 //
 // # Event processing
@@ -433,6 +453,52 @@ impl Shared {
             .map(ProcessingCtx::from_activation)
     }
 
+    fn join_all_at_sim_end(&mut self, _guard: &NodeActiveGuard) -> Result<(), Vec<Error>> {
+        let mut error = self.try_join_all().err().unwrap_or_default();
+        for _ in self.proc.joining.drain(..) {
+            error.push(Error::new_current(ErrorKind::JoinError(
+                JoinErrorKind::NotFinished,
+            )));
+        }
+
+        if error.is_empty() { Ok(()) } else { Err(error) }
+    }
+
+    fn try_join_all(&mut self) -> Result<(), Vec<Error>> {
+        if self.proc.joining.is_empty() {
+            return Ok(());
+        }
+
+        let mut error = Vec::new();
+
+        // NOTE: calling this requires RNG to be set, to seed the runtime;
+        // we want to do that only after the lazy cell has been inited but no such API exists.
+        // -> check handles.len(), since they can only reaonsably be set after the first real activation of the node
+        let _guard = self.proc.rt.enter();
+
+        let mut remaining_handles = Vec::new();
+        for handle in self.proc.joining.drain(..) {
+            if !handle.is_finished() {
+                remaining_handles.push(handle);
+                continue;
+            }
+
+            match self.proc.rt.block_on(handle) {
+                Ok(()) => {}
+                Err(e) if e.is_panic() => {
+                    // Should be reported already using the panic-hook
+                }
+                Err(e) => error.push(Error::new_current(ErrorKind::JoinError(
+                    JoinErrorKind::Tokio(e),
+                ))),
+            }
+        }
+
+        self.proc.joining = remaining_handles;
+
+        if error.is_empty() { Ok(()) } else { Err(error) }
+    }
+
     fn driver_wakup_handles(&mut self) {
         let driver = self.proc.driver.take();
         if let Some(mut driver) = driver {
@@ -482,7 +548,7 @@ impl Shared {
     // Todo: itr is not fae scine multi access to tree when atsimstart creates new handlers
 
     pub(crate) fn at_sim_start(&mut self) {
-        NodePtr::set_currently_active(Some(NodePtr::from_raw(self)));
+        let guard = NodePtr::set_currently_active(NodePtr::from_raw(self));
 
         self.driver_wakup_handles();
 
@@ -496,20 +562,24 @@ impl Shared {
             };
 
             let ctx = ProcessingCtx::from_activation(&act);
+
             self.proc.activation = Some(act);
 
             self.proc.tasks.block_on(&self.proc.rt, async {
                 let mut handler = handler;
-                handler.as_mut().at_sim_start(ctx);
+
+                Harness::new(self)
+                    .exec(|| handler.as_mut().at_sim_start(ctx))
+                    .catch();
                 yield_now().await;
             });
         }
 
-        self.continue_fabric_processing().unwrap();
+        self.continue_fabric_processing(&guard).unwrap();
     }
 
     pub(crate) fn at_sim_end(&mut self) -> Result<(), Failure> {
-        NodePtr::set_currently_active(Some(NodePtr::from_raw(self)));
+        let guard = NodePtr::set_currently_active(NodePtr::from_raw(self));
 
         self.driver_wakup_handles();
 
@@ -524,6 +594,7 @@ impl Shared {
             };
 
             let ctx = ProcessingCtx::from_activation(&act);
+
             self.proc.activation = Some(act);
 
             let err = self
@@ -531,7 +602,12 @@ impl Shared {
                 .tasks
                 .block_on(&self.proc.rt, async {
                     let mut handler = handler;
-                    handler.as_mut().at_sim_end(ctx)?;
+                    let mut result = Ok(());
+                    Harness::new(self)
+                        .exec(|| result = handler.as_mut().at_sim_end(ctx))
+                        .catch();
+                    result?;
+
                     yield_now().await;
                     Ok::<(), Error>(())
                 })
@@ -539,12 +615,17 @@ impl Shared {
             errors.extend(err);
         }
 
-        self.continue_fabric_processing()?;
+        self.continue_fabric_processing(&guard)?;
+
+        self.join_all_at_sim_end(&guard)?;
+
+        self.export_statistics_report()?;
+
         Ok(())
     }
 
     pub(crate) fn wakeup(&mut self) -> Result<(), Failure> {
-        NodePtr::set_currently_active(Some(NodePtr::from_raw(self)));
+        let guard = NodePtr::set_currently_active(NodePtr::from_raw(self));
 
         self.driver_wakup_handles();
 
@@ -571,19 +652,45 @@ impl Shared {
             errors.extend(err);
         }
 
-        self.continue_fabric_processing()?;
-
-        NodePtr::set_currently_active(None);
+        self.continue_fabric_processing(&guard)?;
 
         Ok(())
     }
 
-    #[allow(clippy::needless_pass_by_value)]
-    pub(crate) fn start_event_processing(
+    pub(crate) fn handle_activation(
         &mut self,
-        entry: PtrHandler,
-        msg: Message,
+        handler: PtrHandler,
+        f: impl FnOnce(ProcessingCtx),
     ) -> Result<(), Error> {
+        let guard = NodePtr::set_currently_active(NodePtr::from_raw(self));
+        self.driver_wakup_handles();
+
+        let act = Activation {
+            handler: handler.clone(),
+            initiator: HandlerId::NULL,
+            call_signature: HandlerId::NULL,
+            typ: ActivationType::DirectCall,
+        };
+
+        let ctx = ProcessingCtx::from_activation(&act);
+        self.proc.activation = Some(act);
+
+        self.proc.tasks.block_on(&self.proc.rt, async {
+            let mut result = ();
+            Harness::new(self).exec(|| result = f(ctx)).catch();
+
+            yield_now().await;
+        });
+
+        self.proc.activation = None;
+
+        self.continue_fabric_processing(&guard)
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    pub(crate) fn receive_message(&mut self, entry: PtrHandler, msg: Message) -> Result<(), Error> {
+        let guard = NodePtr::set_currently_active(NodePtr::from_raw(self));
+
         // TODO: find a better impl
         let leaf_id = self
             .tree
@@ -594,12 +701,42 @@ impl Shared {
 
         self.proc.pending.push_back((HandlerId::NULL, leaf_id, msg));
 
-        self.continue_fabric_processing()
+        self.continue_fabric_processing(&guard)
     }
 
-    fn continue_fabric_processing(&mut self) -> Result<(), Error> {
-        NodePtr::set_currently_active(Some(NodePtr::from_raw(self)));
+    fn export_statistics_report(&mut self) -> Result<(), Failure> {
+        if let Some(dir) = self.globals().dir() {
+            let mut statistics = FxHashMap::default();
+            for key in self.prop_keys() {
+                let prop = self.prop_raw(&key);
+                if prop.is_statistic()
+                    && let Some(encoded) = prop.as_value()
+                {
+                    statistics.insert(key, encoded);
+                }
+            }
 
+            if !statistics.is_empty() {
+                let mut path = dir;
+                path.push(self.path.as_str());
+                path.set_extension("statistics.yml");
+
+                if let Some(parent) = path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+
+                let mut file = BufWriter::new(File::create(path)?);
+                file.write_all(
+                    serde_norway::to_string(&statistics)
+                        .map_err(Error::other)?
+                        .as_bytes(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn continue_fabric_processing(&mut self, _guard: &NodeActiveGuard) -> Result<(), Error> {
         self.driver_wakup_handles();
 
         while let Some((src, dst, msg)) = self.next() {
@@ -613,11 +750,15 @@ impl Shared {
             };
 
             let ctx = ProcessingCtx::from_activation(&act);
-            let span = act.span();
             self.proc.activation = Some(act);
 
             self.proc.tasks.block_on(&self.proc.rt, async {
-                span.in_scope(|| handler.receive(ctx, msg))?;
+                let mut result = Ok(());
+                Harness::new(self)
+                    .exec(|| result = handler.receive(ctx, msg))
+                    .catch();
+                result?;
+
                 yield_now().await;
                 Ok::<(), crate::Error>(())
             })?;
@@ -626,8 +767,6 @@ impl Shared {
         }
 
         self.driver_schedule_wakeups();
-
-        NodePtr::set_currently_active(None);
         Ok(())
     }
 
@@ -687,3 +826,39 @@ impl Deref for ProcessingCtx {
 //
 //
 //
+
+#[must_use]
+pub(super) struct Harness<'a> {
+    ctx: &'a Shared,
+    unwind: Option<Box<dyn Any + Send + 'static>>,
+}
+
+impl<'a> Harness<'a> {
+    pub(super) fn new(ctx: &'a Shared) -> Self {
+        Harness { ctx, unwind: None }
+    }
+
+    pub(super) fn exec(mut self, f: impl FnOnce()) -> Self {
+        self.unwind = catch_unwind(AssertUnwindSafe(f)).err();
+        self
+    }
+
+    pub(super) fn catch(self) {
+        // The panic report procedure was completed within the panic hook.
+        // However sync panics will auto-crash the node, so start the
+        // unwind / restart process if required.
+        if self.unwind.is_some() {
+            let behaviour = self.ctx.unwind_behaviour;
+            // self.ctx.state.set(State::Shutdown);
+            // emit(SIGNAL_MODULE_PANICED, Body::empty());
+
+            if behaviour.on_panic_recover {
+                //
+            }
+        }
+    }
+
+    pub(super) fn pass(self) {
+        std::mem::drop(self);
+    }
+}

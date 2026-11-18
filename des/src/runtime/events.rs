@@ -6,7 +6,7 @@ use crate::{
     module::{
         ModuleContext, ModuleRef, SIGNAL_MODULE_PANICED, SIGNAL_SIM_START_DONE, Signal, State, emit,
     },
-    node::{self, NodePtr, PtrHandler},
+    node::{self, NodePtr, ProcessingCtx, PtrHandler},
     runtime::{
         EventExecutionContext,
         event::{EventSink, SimLifecycle},
@@ -44,7 +44,9 @@ pub enum NetEvents {
     /// A notification that a module should now be restarted
     ModuleRestartEvent(ModuleRestartEvent),
     /// New handler activation API
-    HandlerActviationEvent(HandlerActivationEvent),
+    HandlerMessageReceiveEvent(HandlerMessageReceiveEvent),
+    /// New handler activation API
+    HandlerActivationEvent(HandlerActivationEvent),
     /// New node activation API
     NodeLifecycleEvent(NodeLifecycleEvent),
     #[cfg(feature = "async")]
@@ -60,7 +62,8 @@ impl NetEvents {
     /// Errors that may occur during the handling of the network event.
     pub fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
         match self {
-            Self::HandlerActviationEvent(event) => event.handle(rt),
+            Self::HandlerMessageReceiveEvent(event) => event.handle(rt),
+            Self::HandlerActivationEvent(event) => event.handle(rt),
             Self::NodeLifecycleEvent(event) => event.handle(rt),
             //
             Self::MessageExitingConnection(event) => event.handle(rt),
@@ -79,18 +82,42 @@ impl NetEvents {
 /// A node activation driven by a message received by an associated
 /// handler.
 #[derive(Debug)]
-pub struct HandlerActivationEvent {
+pub struct HandlerMessageReceiveEvent {
     /// The receiving handler
     pub handler: PtrHandler,
     /// The message
     pub msg: Message,
 }
 
+impl HandlerMessageReceiveEvent {
+    fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
+        node::activate();
+        self.handler.receive_message(self.msg)?;
+        node::deactivate().finish_non_exclusive(rt)
+    }
+}
+
+///
+pub struct HandlerActivationEvent {
+    ///
+    pub handler: PtrHandler,
+    ///
+    pub activation: Box<dyn FnOnce(ProcessingCtx) + Send>,
+}
+
 impl HandlerActivationEvent {
     fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
         node::activate();
-        self.handler.start_event_processing(self.msg)?;
+        self.handler.handle_activation(self.activation).unwrap();
         node::deactivate().finish_non_exclusive(rt)
+    }
+}
+
+impl Debug for HandlerActivationEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HandlerActivationEvent")
+            .field("handler", &self.handler)
+            .finish_non_exhaustive()
     }
 }
 

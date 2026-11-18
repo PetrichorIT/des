@@ -1,4 +1,6 @@
-use std::{collections::VecDeque, marker::PhantomData, ops::Rem, time::Duration};
+use std::{
+    backtrace::Backtrace, collections::VecDeque, marker::PhantomData, ops::Rem, time::Duration,
+};
 
 // mod _alloc;
 mod alloc;
@@ -142,7 +144,7 @@ impl<E> CQueue<E> {
     pub fn add(&mut self, time: Duration, event: E) -> EventHandle<E> {
         assert!(
             time >= self.t_current,
-            "Cannot add past event to calender queue"
+            "cannot add past event to calender queue",
         );
 
         self.len += 1;

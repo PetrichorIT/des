@@ -1,23 +1,29 @@
 use std::error::Error as StdError;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use crate::Error;
 use crate::{
     message::Message,
     node::{NodePtr, ProcessingCtx, PtrHandler},
-    runtime::{EventExecutionContext, Globals, HandlerActivationEvent, NetEvents},
+    runtime::{EventExecutionContext, Globals, HandlerMessageReceiveEvent, NetEvents},
     time::SimTime,
 };
 
-pub(crate) static NODE_CTX: LazyLock<EventExecutionContext> =
+pub(crate) static EXEC_CTX: LazyLock<EventExecutionContext> =
     LazyLock::new(EventExecutionContext::default);
 
 pub(crate) fn activate() {
-    NODE_CTX.ensure_empty();
+    EXEC_CTX.ensure_empty();
 }
 
 pub(crate) fn deactivate() -> EventExecutionContext {
-    NODE_CTX.clone()
+    assert!(NodePtr::current().is_none());
+    EXEC_CTX.clone()
+}
+
+pub(crate) fn exec() -> EventExecutionContext {
+    EXEC_CTX.clone()
 }
 
 /// Retuns a handle to the context of the current node. This
@@ -86,10 +92,21 @@ const ERR_NO_CURRENT_CTX: &str = "cannot retrieve processing context, no node ha
 /// This function panics if the no runtime is currently active.
 /// Note that a runtime is active if a instance of [`Sim`](super::Sim) exists.
 #[track_caller]
-pub fn schedule_node_activation(msg: Message, time: SimTime) {
+pub fn schedule_at(msg: Message, time: SimTime) {
+    assert!(time >= SimTime::now(), "cannot schedule events in the past");
     schedule_node_activation_with_handler(
         msg,
         time,
+        PtrHandler::current().expect("must be current"),
+    );
+}
+
+///
+#[track_caller]
+pub fn schedule_in(msg: Message, dur: Duration) {
+    schedule_node_activation_with_handler(
+        msg,
+        SimTime::now() + dur,
         PtrHandler::current().expect("must be current"),
     );
 }
@@ -98,8 +115,8 @@ pub fn schedule_node_activation(msg: Message, time: SimTime) {
 #[track_caller]
 pub fn schedule_node_activation_with_handler(msg: Message, time: SimTime, handler: PtrHandler) {
     tracing::trace!(target: "core", "scheduled {time} {:?}", handler);
-    NODE_CTX.schedule_event(
-        NetEvents::HandlerActviationEvent(HandlerActivationEvent { handler, msg }),
+    EXEC_CTX.schedule_event(
+        NetEvents::HandlerMessageReceiveEvent(HandlerMessageReceiveEvent { handler, msg }),
         time,
     );
 }
@@ -107,7 +124,7 @@ pub fn schedule_node_activation_with_handler(msg: Message, time: SimTime, handle
 /// Low-level event scheduling
 #[track_caller]
 pub fn schedule_event(events: NetEvents, time: SimTime) {
-    NODE_CTX.schedule_event(events, time);
+    EXEC_CTX.schedule_event(events, time);
 }
 
 /// Returns the globals of the runtime.
@@ -136,7 +153,7 @@ pub fn globals() -> Arc<Globals> {
 /// Note that a runtime is active if a instance of [`Sim`](super::Sim) exists.
 #[track_caller]
 pub fn report<E: Into<Box<dyn StdError + Send + Sync>>>(e: E) {
-    NODE_CTX.report_error(Error::other(e));
+    EXEC_CTX.report_error(Error::other(e));
 }
 
 /// Fail the current simulation with the given error. This will terminate
@@ -150,5 +167,5 @@ pub fn report<E: Into<Box<dyn StdError + Send + Sync>>>(e: E) {
 /// Note that a runtime is active if a instance of [`Sim`](super::Sim) exists.
 #[track_caller]
 pub fn fail<E: Into<Box<dyn StdError + Send + Sync>>>(e: E) {
-    NODE_CTX.report_failure(Error::other(e));
+    EXEC_CTX.report_failure(Error::other(e));
 }
