@@ -21,7 +21,7 @@ default = ["full"]
 full = [ "cqueue", "async", "macros", "serde"]
 
 serde = []
-macros = ["dep:des-macros", "dep:futures"]
+macros = ["dep:des-macros"]
 async = [ "dep:tokio"]
 cqueue = ["dep:des-cqueue"]
 log-internal = []
@@ -38,7 +38,6 @@ rand = { version = "0.9", features = ["std_rng"] }
 
 # Spin must be used in the logger event in single-threaded runnin
 # due to issues like #8
-spin = { version = "*" }
 tracing = { version = "*" }
 tracing-subscriber = { version = "^0.3.20", features = ["env-filter"] }
 nu-ansi-term = "*"
@@ -54,7 +53,6 @@ tokio = { version = "*", features = [
     "macros",
     "io-util",
 ], optional = true }
-futures = { version = "*", optional = true }
 
 des-cqueue = { path = "../des-cqueue", optional = true }
 des-macros = { path = "../des-macros", optional = true }

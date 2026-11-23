@@ -79,7 +79,7 @@ impl Error {
         let boxed = error.into();
         Self {
             repr: Box::new(Repr {
-                origin: try_current().map(|v| v.path()).unwrap_or_default(),
+                origin: try_current().map_or_default(|v| v.path()),
                 kind: ErrorKind::Other(boxed),
                 backtrace: Backtrace::capture(),
                 context: SpanTrace::capture(),

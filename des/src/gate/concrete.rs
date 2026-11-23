@@ -144,12 +144,12 @@ impl Connections {
     }
 
     fn remove(&mut self, gate: &GateRef) -> Connection {
-        for i in 0..2 {
-            if self.connections[i]
+        for connection in &mut self.connections {
+            if connection
                 .as_ref()
                 .is_some_and(|c| Arc::ptr_eq(gate, &c.endpoint))
             {
-                return self.connections[i].take().expect("illegal state");
+                return connection.take().expect("illegal state");
             }
         }
         unreachable!("Connections::remove should not be called on unconnected elements")
@@ -280,8 +280,8 @@ impl Gate {
 
         // (0) Check whether the target is already connected
         let mut conns = self.connections.write();
-        for i in 0..2 {
-            if let Some(ref con) = conns.connections[i]
+        for con in &conns.connections {
+            if let Some(con) = con
                 && Arc::ptr_eq(&con.endpoint, &other)
             {
                 return;
@@ -380,8 +380,8 @@ impl Gate {
     #[allow(clippy::missing_panics_doc)]
     pub fn disconnect_all(self: &GateRef) {
         let mut conns = self.connections.write();
-        for i in 0..2 {
-            if let Some(local_con) = conns.connections[i].take() {
+        for con in &mut conns.connections {
+            if let Some(local_con) = con.take() {
                 let mut other_conns = local_con.endpoint.connections.write();
 
                 let peer_con = other_conns.remove(self);
@@ -396,8 +396,8 @@ impl Gate {
     #[allow(clippy::missing_panics_doc)]
     pub fn is_neighbor_to(self: &GateRef, other: &GateRef) -> bool {
         let conns = self.connections.read();
-        for i in 0..2 {
-            if conns.connections[i]
+        for con in &conns.connections {
+            if con
                 .as_ref()
                 .is_some_and(|c| Arc::ptr_eq(&c.endpoint, other))
             {

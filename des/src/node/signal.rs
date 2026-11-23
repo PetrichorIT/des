@@ -31,8 +31,7 @@ use crate::{
 /// A globally unique identifier for a set of signals.
 pub type SignalCode = usize;
 
-/// A signal that is being propagated in a publish-subscribe pattern.
-
+/// A signal that is being propagated in a publish-subscribe pattern‚‚
 #[derive(Debug, Clone)]
 pub struct Signal {
     /// The source of the signal.
@@ -60,7 +59,7 @@ pub struct SignalTx {
 }
 
 /// The scope a signal subscription is applied to.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SignalSubscriptionScope {
     /// A subscription issued by a node only receives signals from itself or its decendancs
     DescendandsOnly,
@@ -116,21 +115,26 @@ impl Ptr<SignalTx> {
     /// # Examples
     ///
     /// ```
-    /// # use des::prelude::*;
+    /// # use des::node::current;
     /// # use des::node::signal::*;
-    /// # let mut sim = Sim::new(())
+    /// # use des::node::*;
+    /// # use des::{Sim, Error};
+    /// # use des::message::{Message, Body};
+    /// # let mut sim = Sim::new(());
     ///
     /// struct IPv4;
     /// const SIG_ICMP_ERR: SignalCode = 13;
     ///
     /// impl Handler for IPv4 {
     ///     // ...
-    ///     fn receive(&self, ctx: ProcessingCtx, msg: Message) -> Result<(), Error>> {
-    ///         /// ...
+    ///     fn receive(&self, ctx: ProcessingCtx, msg: Message) -> Result<(), Error> {
+    ///         // ...
     ///         # let is_icmp_err = true;
     ///         if is_icmp_err {
     ///             current().signal().emit(SIG_ICMP_ERR, Body::empty());
     ///         }
+    ///         // ...
+    ///         # Ok(())
     ///     }
     /// }
     /// ```
@@ -143,6 +147,10 @@ impl Ptr<SignalTx> {
     /// during the dispatch-receive period will not affect already scheduled signals.
     ///
     /// See [`emit`] for more information.
+    ///
+    /// # Panics
+    ///
+    /// This function panics if `at` is less than the current simulation time.
     pub fn emit_at(&self, signal: SignalCode, body: Body, at: SimTime) {
         assert!(at >= SimTime::now(), "time travel is forbidden");
         let me = self.node();
@@ -181,6 +189,7 @@ impl Ptr<SignalTx> {
 
 impl ProcessingCtx {
     /// Returns a handler to the signal sender  on
+    #[must_use]
     pub fn signal(&self) -> Ptr<SignalTx> {
         self.get_object::<SignalTx>().unwrap_or_else(|| {
             let sig = Ptr::new(SignalTx::default());
@@ -190,11 +199,19 @@ impl ProcessingCtx {
     }
 }
 
+const PANIC_NO_SUCH_CALLBACK: &str = "no callback handler of type `T` exist on this node";
+
 impl NodePtr {
     /// Declares a general subscription for the signal in a certain scope. The subscription
     /// will be handled by a handler of type `T` attached to the current node.
     ///
     /// This acts as `subscribe_to` calls for all relevant nodes in the scope
+    ///
+    /// # Panics
+    ///
+    /// This function panics if there is no callback of type `T`.
+    #[allow(clippy::needless_pass_by_value)]
+    #[track_caller]
     pub fn subscription<T: SignalCallback>(
         &self,
         signal: SignalCode,
@@ -202,27 +219,26 @@ impl NodePtr {
     ) {
         let handler = self
             .get_object::<T>()
-            .unwrap()
+            .expect(PANIC_NO_SUCH_CALLBACK)
             .cast::<dyn SignalCallback>(|v| v);
         match scope {
             SignalSubscriptionScope::DescendandsOnly => {
-                self.subscription_establish_scope_descendands(signal, handler)
+                self.subscription_establish_scope_descendands(signal, &handler);
             }
             SignalSubscriptionScope::AllNodes => {
-                self.subscription_establish_scope_all(signal, handler)
+                self.subscription_establish_scope_all(signal, &handler);
             }
         }
     }
 
     /// Unsubscribes from subscriptions created using `subscription`.
     pub fn discard_subscription<T: SignalCallback>(&self, signal: SignalCode) {
-        let handler = self
-            .active_handler()
-            .unwrap()
-            .recast::<T, dyn SignalCallback>(|v| v)
-            .unwrap();
+        let Some(handler) = self.get_object::<T>() else {
+            return;
+        };
 
-        let nodes = self.globals().xnodes.lock().unwrap().clone();
+        let handler = handler.cast::<dyn SignalCallback>(|v| v);
+        let nodes = self.globals().xget_all();
         for node in nodes {
             node.unsubscribe_from_with(signal, &handler);
         }
@@ -231,9 +247,9 @@ impl NodePtr {
     fn subscription_establish_scope_descendands(
         &self,
         signal: SignalCode,
-        handler: PtrDyn<dyn SignalCallback>,
+        handler: &PtrDyn<dyn SignalCallback>,
     ) {
-        self.signal().subscribe_to_with(signal, handler);
+        self.signal().subscribe_to_with(signal, handler.clone());
 
         todo!()
     }
@@ -241,9 +257,9 @@ impl NodePtr {
     fn subscription_establish_scope_all(
         &self,
         signal: SignalCode,
-        handler: PtrDyn<dyn SignalCallback>,
+        handler: &PtrDyn<dyn SignalCallback>,
     ) {
-        let nodes = self.globals().xnodes.lock().unwrap().clone();
+        let nodes = self.globals().xget_all();
         for node in nodes {
             node.subscribe_to_with(signal, handler.clone());
         }
@@ -251,12 +267,17 @@ impl NodePtr {
 
     /// Subscribes to the signal with the handler of type `T`, attached
     /// to the current node.
+    ///
+    /// # Panics
+    ///
+    /// This function panics if not callback of type `T` exist.
+    #[track_caller]
     pub fn subscribe_to<T: SignalCallback>(&self, signal: SignalCode) {
         self.subscribe_to_with(
             signal,
             current()
                 .get_object::<T>()
-                .expect("no such object")
+                .expect(PANIC_NO_SUCH_CALLBACK)
                 .cast::<dyn SignalCallback>(|v| v),
         );
     }
@@ -272,6 +293,7 @@ impl NodePtr {
     }
 
     /// Returns a handler to the signal sender  on
+    #[must_use]
     pub fn signal(&self) -> Ptr<SignalTx> {
         self.get_object::<SignalTx>().unwrap_or_else(|| {
             let sig = Ptr::new(SignalTx::default());

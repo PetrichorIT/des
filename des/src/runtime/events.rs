@@ -81,6 +81,9 @@ impl NetEvents {
 
 /// A node activation driven by a message received by an associated
 /// handler.
+///
+/// This is functionally a specific implementation of `HandlerActivationEvent`, that
+/// is only modelled as a separated event for clarity and debuggability.
 #[derive(Debug)]
 pub struct HandlerMessageReceiveEvent {
     /// The receiving handler
@@ -97,11 +100,18 @@ impl HandlerMessageReceiveEvent {
     }
 }
 
+/// A generic handler activation event. This can be used as a framework building block.
 ///
+/// The provided activation is executed in the normal event execution context for
+/// the handler `handler`. If additional Payload is required, store in the closure
+/// with a `move`.
 pub struct HandlerActivationEvent {
-    ///
+    /// The handler that will be used to create the inital activation, where the closure is
+    /// evaluated. Note that this event will not call any `Handler` specific APIs but leaf the
+    /// activation to the closure
     pub handler: PtrHandler,
-    ///
+    /// The activation that performs the event actions. The closure is provided
+    /// with a CTX to judge the execution enviroment.
     pub activation: Box<dyn FnOnce(ProcessingCtx) + Send>,
 }
 

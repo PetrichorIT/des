@@ -20,6 +20,8 @@ pub struct Globals {
     pub(crate) dir: Arc<Mutex<Option<PathBuf>>>,
 }
 
+const PANIC_NODES_LOCK_FAILED: &str = "locking conflict at Globals::nodes";
+
 impl Globals {
     pub(crate) fn with<R>(&self, f: impl FnOnce(&ModuleRoots) -> R) -> R {
         f(&self.roots.lock().expect("failed"))
@@ -41,6 +43,13 @@ impl Globals {
     #[must_use]
     pub fn xget(&self, path: impl AsRef<str>) -> Option<NodePtr> {
         self.xwith(|mods| mods.iter().find(|n| n.path() == path.as_ref()).cloned())
+    }
+
+    /// Retrieves all nodes
+    #[allow(clippy::missing_panics_doc)]
+    #[must_use]
+    pub fn xget_all(&self) -> Vec<NodePtr> {
+        self.xnodes.lock().expect(PANIC_NODES_LOCK_FAILED).clone()
     }
 
     /// Returns the directory path of the

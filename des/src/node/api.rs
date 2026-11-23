@@ -80,7 +80,7 @@ pub fn ctx() -> ProcessingCtx {
 
 const ERR_NO_CURRENT_CTX: &str = "cannot retrieve processing context, no node handler active";
 
-/// Schedule a node activation to be executed at the given time.
+/// Schedule a message arrival to be executed at the given time.
 ///
 /// This is a low level primitive to interact with the simulation runtime.
 /// Most public APIs like `schedule_at` or `send` are built on top of this function.
@@ -101,14 +101,12 @@ pub fn schedule_at(msg: Message, time: SimTime) {
     );
 }
 
+/// Schedules a message arrival to be executed in `dur` time.
 ///
+/// See [`schedule_at`] for more information.
 #[track_caller]
 pub fn schedule_in(msg: Message, dur: Duration) {
-    schedule_node_activation_with_handler(
-        msg,
-        SimTime::now() + dur,
-        PtrHandler::current().expect("must be current"),
-    );
+    schedule_at(msg, SimTime::now() + dur);
 }
 
 /// TODO: Doc

@@ -123,7 +123,7 @@ fn builder_async_fn_channeled() {
     let txg = tx.node().create_gate("port");
     let rxg = rx.node().create_gate("port");
 
-    txg.connect(
+    txg.connect_with(
         &rxg,
         PointToPointChannelMetrics {
             queue_limit: None,

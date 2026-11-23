@@ -87,12 +87,25 @@ impl Ptr<PointToPointDevice> {
         self.node().path().appended_gate(&self.key)
     }
 
+    /// Simple connection.
+    pub fn connect(&self, peer: &Self) {
+        self.connect_with(
+            peer,
+            PointToPointChannelMetrics {
+                datarate: None,
+                latency: Duration::ZERO,
+                queue_limit: Some(0),
+                interfame_gap: Duration::ZERO,
+            },
+        );
+    }
+
     /// Connects two devices into a point to point connection
     ///
     /// # Panics
     ///
     /// This function panics if the peers are already part of a connection.
-    pub fn connect(&self, peer: &Self, metrics: PointToPointChannelMetrics) {
+    pub fn connect_with(&self, peer: &Self, metrics: PointToPointChannelMetrics) {
         assert!(self.conn.borrow().is_none());
         assert!(peer.conn.borrow().is_none());
 
@@ -159,7 +172,7 @@ impl Ptr<PointToPointDevice> {
         *lhs.dispatch.borrow_mut() = local_handler;
         let rhs = Ptr::create_gate("gate/local".to_owned());
         *rhs.dispatch.borrow_mut() = remote_handler;
-        lhs.connect(&rhs, metrics);
+        lhs.connect_with(&rhs, metrics);
         (lhs, rhs)
     }
 }
@@ -184,7 +197,6 @@ impl PointToPointDevice {
         let mut conn = self.conn.borrow_mut();
         let Some(conn) = conn.as_mut() else {
             ctx.dispatch(msg, caller);
-            println!("dispatch self");
             return Ok(());
         };
 
@@ -254,13 +266,17 @@ impl Connection {
         let propagation_delay = self.metrics.latency;
 
         tracing::debug!(target: "gate/p2p", "send packet");
+
         schedule_node_activation_with_handler(
             msg,
             now + transmission_delay + propagation_delay,
             self.remote.as_handler(),
         );
 
-        self.busy_till = Some(now + transmission_delay + self.metrics.interfame_gap);
+        if self.metrics.interfame_gap + Duration::from_secs_f64(transmission_delay) > Duration::ZERO
+        {
+            self.busy_till = Some(now + transmission_delay + self.metrics.interfame_gap);
+        }
     }
 }
 
@@ -339,7 +355,7 @@ mod tests {
         let b = sim.xnode_simple("bob", ReceiveAndCount::default());
         let gb = b.node().create_gate("gate");
 
-        ga.connect(
+        ga.connect_with(
             &gb,
             PointToPointChannelMetrics {
                 datarate: Some(1000),

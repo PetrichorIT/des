@@ -6,12 +6,11 @@ use des::{
     runtime::handlers::{FailabilityPolicy, HandlerFn, ModuleFn, WithContext},
 };
 use serial_test::serial;
-use spin::Mutex;
 use std::{
     hint::black_box,
     io,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU16, Ordering},
     },
 };
@@ -248,7 +247,7 @@ fn builder_module_fn() {
             move |state, _| {
                 *state += 1;
                 if *state > 8 {
-                    r2.lock().push(*state);
+                    r2.lock().unwrap().push(*state);
                 }
             },
         ),
@@ -265,7 +264,7 @@ fn builder_module_fn() {
     }
 
     let _ = rt.run();
-    assert_eq!(*records.lock(), [9, 10]);
+    assert_eq!(*records.lock().unwrap(), [9, 10]);
 }
 
 #[test]

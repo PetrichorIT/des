@@ -270,7 +270,7 @@ impl<A> SimBuilder<A> {
         Ok(())
     }
 
-    /// Creates a gate on a allready created module.
+    /// Creates a gate on a already created module.
     ///
     /// The module will be defined `path` and the gate will be named `gate`.
     /// Should such a gate allready exist, the allready existing gate will be
@@ -296,13 +296,36 @@ impl<A> SimBuilder<A> {
     ///
     /// # Panics
     ///
-    /// This function panic if node modules exists at `path`.
+    /// This function panic if no module exists at `path`.
     #[track_caller]
     pub fn gate(&mut self, path: impl Into<ObjectPath>, gate: &str) -> GateRef {
         Spawner::new_at_buildtime(path.into(), self).gate("", gate)
     }
 
-    /// XGATE
+    /// Creates a P2P gate on a already created module. Should such a gate already exist,
+    /// the already existing gate will be returned.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use des::prelude::*;
+    /// # struct SomeModule;
+    /// # impl Handler for SomeModule {}
+    /// let mut sim = Sim::new(());
+    /// sim.xnode_simple("alice", SomeModule);
+    /// sim.xnode_simple("bob", SomeModule);
+    ///
+    /// let a = sim.xgate("alice", "in");
+    /// let b = sim.xgate("bob", "out");
+    ///
+    /// b.connect(&a);
+    ///
+    /// let _ = sim.build().run();
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// This function panic if no node exists at `path`.
     pub fn xgate(&mut self, path: impl Into<ObjectPath>, gate: &str) -> Ptr<PointToPointDevice> {
         let path = path.into();
         let Some(node) = self.xget(&path) else {
@@ -457,13 +480,11 @@ impl NodeBuilder {
         );
 
         let node = NodePtr::create();
-
         if let Some(parent) = path.nonzero_parent() {
-            if builder.xget(parent.as_ref()).is_none() {
-                panic!(
-                    "cannot create node '{path}', since parent node '{parent}' is required, but does not exist"
-                );
-            };
+            assert!(
+                builder.xget(parent.as_ref()).is_some(),
+                "cannot create node '{path}', since parent node '{parent}' is required, but does not exist"
+            );
         }
 
         let mut props = Props::default();
@@ -480,6 +501,7 @@ impl NodeBuilder {
     }
 
     /// Attaches a handler
+    #[allow(clippy::needless_pass_by_value, clippy::return_self_not_must_use)]
     pub fn attach<U: Handler>(self, id: impl Into<HandlerId>, ptr: Ptr<U>) -> Self {
         self.node.attach(&ptr);
         ptr.register_as_handler(id.into());

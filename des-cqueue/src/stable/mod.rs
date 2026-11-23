@@ -1,6 +1,4 @@
-use std::{
-    backtrace::Backtrace, collections::VecDeque, marker::PhantomData, ops::Rem, time::Duration,
-};
+use std::{collections::VecDeque, marker::PhantomData, ops::Rem, time::Duration};
 
 // mod _alloc;
 mod alloc;

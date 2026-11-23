@@ -7,4 +7,6 @@ version = "0.2.0"
 
 [dependencies]
 page_size = "*"
+
+[dev-dependencies]
 rand = { version = "*", features = ["small_rng"] }

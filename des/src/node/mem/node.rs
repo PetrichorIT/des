@@ -23,7 +23,7 @@ pub struct NodePtr {
 pub(crate) struct NodeActiveGuard;
 impl Drop for NodeActiveGuard {
     fn drop(&mut self) {
-        ACTIVE_NODE.swap(&mut None)
+        ACTIVE_NODE.swap(&mut None);
     }
 }
 

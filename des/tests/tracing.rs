@@ -1,8 +1,10 @@
 use des::{Sim, runtime::handlers::AsyncHandler, tracing::format};
 use tracing::{Instrument, Level, level_filters::LevelFilter, span, subscriber::with_default};
 
-use spin::Mutex;
-use std::{io, sync::Arc};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+};
 use tracing_subscriber::fmt::MakeWriter;
 
 #[derive(Debug, Clone)]
@@ -17,7 +19,7 @@ pub struct MockWriter {
 
 impl io::Write for MockWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut lines = self.lines.lock();
+        let mut lines = self.lines.lock().unwrap();
         lines.push_str(&String::from_utf8_lossy(buf));
         Ok(buf.len())
     }
@@ -35,7 +37,7 @@ impl MakeMockWriter {
     }
 
     pub fn content(&self) -> String {
-        self.lines.lock().clone()
+        self.lines.lock().unwrap().clone()
     }
 }
 

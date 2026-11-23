@@ -79,6 +79,8 @@ struct Activation {
     handler: PtrHandler,
     initiator: HandlerId,
     call_signature: HandlerId,
+
+    #[allow(unused)]
     typ: ActivationType,
 }
 
@@ -666,7 +668,7 @@ impl Shared {
         self.driver_wakup_handles();
 
         let act = Activation {
-            handler: handler.clone(),
+            handler,
             initiator: HandlerId::NULL,
             call_signature: HandlerId::NULL,
             typ: ActivationType::DirectCall,
@@ -856,9 +858,5 @@ impl<'a> Harness<'a> {
                 //
             }
         }
-    }
-
-    pub(super) fn pass(self) {
-        std::mem::drop(self);
     }
 }
