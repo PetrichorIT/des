@@ -1,7 +1,8 @@
 use std::{
-    alloc::{self, Layout},
+    alloc::{self, AllocError, Allocator, Layout},
     mem::{align_of, size_of},
     ptr::{self, NonNull},
+    slice,
 };
 
 struct ListNode {
@@ -23,20 +24,20 @@ impl ListNode {
     }
 }
 
-pub struct CQueueLLAllocatorInner {
+pub(crate) struct CQueueAllocInner {
     head: ListNode,
     pages: Vec<*mut u8>,
     page_size: usize,
     allocated_mem: usize,
 }
 
-impl CQueueLLAllocatorInner {
+impl CQueueAllocInner {
     /// Creates an empty `LinkedListAllocator`.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_page_size(page_size::get())
     }
 
-    pub fn with_page_size(page_size: usize) -> Self {
+    pub(crate) fn with_page_size(page_size: usize) -> Self {
         let mut this = Self {
             head: ListNode::new(0),
             pages: Vec::new(),
@@ -65,8 +66,8 @@ impl CQueueLLAllocatorInner {
         }
     }
 
-    pub fn handle(&mut self) -> CQueueLLAllocator {
-        CQueueLLAllocator {
+    pub(crate) fn handle(&mut self) -> CQueueAlloc {
+        CQueueAlloc {
             inner: ptr::from_mut(self),
         }
     }
@@ -165,7 +166,7 @@ impl CQueueLLAllocatorInner {
     }
 }
 
-impl Drop for CQueueLLAllocatorInner {
+impl Drop for CQueueAllocInner {
     fn drop(&mut self) {
         let layout = Layout::from_size_align(self.page_size, self.page_size)
             .expect("failed to generate page layout");
@@ -182,17 +183,21 @@ fn align_up(addr: usize, align: usize) -> usize {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CQueueLLAllocator {
-    inner: *mut CQueueLLAllocatorInner,
+pub(crate) struct CQueueAlloc {
+    inner: *mut CQueueAllocInner,
 }
 
-impl CQueueLLAllocator {
-    pub fn allocate(&mut self, layout: std::alloc::Layout) -> Result<*mut u8, ()> {
-        let (size, align) = CQueueLLAllocatorInner::size_align(layout);
+/// SAFETY:
+///
+/// An arena allocator that uses fix-sized block to prevent malloc calls.
+/// Safe as every memory segment in the LL is only dropped once no data points to it.
+unsafe impl Allocator for CQueueAlloc {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        let (size, align) = CQueueAllocInner::size_align(layout);
         let allocator = unsafe { &mut *self.inner };
 
         if size > allocator.page_size {
-            return Err(());
+            return Err(AllocError);
         }
 
         if let Some((region, alloc_start)) = allocator.find_region(size, align) {
@@ -207,15 +212,17 @@ impl CQueueLLAllocator {
                     }
                 }
                 allocator.allocated_mem += size;
-                Ok(alloc_start as *mut u8)
+
+                let slice = slice::from_raw_parts(alloc_start as *const u8, size);
+                Ok(NonNull::from_ref(slice))
             }
         } else {
-            Err(())
+            Err(AllocError)
         }
     }
 
-    pub unsafe fn deallocate(&mut self, ptr: NonNull<u8>, layout: Layout) {
-        let (size, _) = CQueueLLAllocatorInner::size_align(layout);
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        let (size, _) = CQueueAllocInner::size_align(layout);
         let allocator = unsafe { &mut *self.inner };
         allocator.allocated_mem -= size;
         unsafe {

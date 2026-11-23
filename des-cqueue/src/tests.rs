@@ -1,7 +1,7 @@
-use std::alloc::Layout;
+use std::alloc::{Allocator, Layout};
 use std::mem::size_of;
 
-use super::{boxed::*, *};
+use super::*;
 use rand::distr::Uniform;
 use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
@@ -11,22 +11,22 @@ use rand::*;
 fn alloc_single_page_one_alloc_one_allocator() {
     // Layout will allways be big enoght for a Free Node
 
-    let mut alloc = CQueueLLAllocatorInner::with_page_size(4096);
-    let bu32 = LocalBox::new_in(42u32, alloc.handle());
+    let mut alloc = CQueueAllocInner::with_page_size(4096);
+    let bu32 = Box::<_, CQueueAlloc>::new_in(42u32, alloc.handle());
     assert_eq!(alloc.dbg_alloc_total(), 16);
     drop(bu32);
     assert!(alloc.dbg_is_empty());
     drop(alloc);
 
-    let mut alloc = CQueueLLAllocatorInner::with_page_size(4096);
-    let bu64 = LocalBox::new_in(42u64, alloc.handle());
+    let mut alloc = CQueueAllocInner::with_page_size(4096);
+    let bu64 = Box::<_, CQueueAlloc>::new_in(42u64, alloc.handle());
     assert_eq!(alloc.dbg_alloc_total(), 16);
     drop(bu64);
     assert!(alloc.dbg_is_empty());
     drop(alloc);
 
-    let mut alloc = CQueueLLAllocatorInner::with_page_size(4096);
-    let bu128 = LocalBox::new_in(42u128, alloc.handle());
+    let mut alloc = CQueueAllocInner::with_page_size(4096);
+    let bu128 = Box::<_, CQueueAlloc>::new_in(42u128, alloc.handle());
     assert_eq!(alloc.dbg_alloc_total(), 16);
     drop(bu128);
     assert!(alloc.dbg_is_empty());
@@ -34,15 +34,15 @@ fn alloc_single_page_one_alloc_one_allocator() {
 
     // Now layout will grow
 
-    let mut alloc = CQueueLLAllocatorInner::with_page_size(4096);
-    let barray = LocalBox::new_in([42u8; 55], alloc.handle());
+    let mut alloc = CQueueAllocInner::with_page_size(4096);
+    let barray = Box::<_, CQueueAlloc>::new_in([42u8; 55], alloc.handle());
     assert_eq!(alloc.dbg_alloc_total(), 56); // will be aligned for free node, with align 8
     drop(barray);
     assert!(alloc.dbg_is_empty());
     drop(alloc);
 
-    let mut alloc = CQueueLLAllocatorInner::with_page_size(4096);
-    let barray = LocalBox::new_in([42u8; 128], alloc.handle());
+    let mut alloc = CQueueAllocInner::with_page_size(4096);
+    let barray = Box::<_, CQueueAlloc>::new_in([42u8; 128], alloc.handle());
     assert_eq!(alloc.dbg_alloc_total(), 128); // will be aligned for free node, with align 8
     drop(barray);
     assert!(alloc.dbg_is_empty());
@@ -53,30 +53,30 @@ fn alloc_single_page_one_alloc_one_allocator() {
 fn alloc_single_page_one_alloc_shared_allocator() {
     // Layout will allways be big enoght for a Free Node
 
-    let mut alloc = CQueueLLAllocatorInner::with_page_size(4096);
-    let bu32 = LocalBox::new_in(42u32, alloc.handle());
+    let mut alloc = CQueueAllocInner::with_page_size(4096);
+    let bu32 = Box::<_, CQueueAlloc>::new_in(42u32, alloc.handle());
     assert_eq!(alloc.dbg_alloc_total(), 16);
     drop(bu32);
     assert!(alloc.dbg_is_empty());
 
-    let bu64 = LocalBox::new_in(42u64, alloc.handle());
+    let bu64 = Box::<_, CQueueAlloc>::new_in(42u64, alloc.handle());
     assert_eq!(alloc.dbg_alloc_total(), 16);
     drop(bu64);
     assert!(alloc.dbg_is_empty());
 
-    let bu128 = LocalBox::new_in(42u128, alloc.handle());
+    let bu128 = Box::<_, CQueueAlloc>::new_in(42u128, alloc.handle());
     assert_eq!(alloc.dbg_alloc_total(), 16);
     drop(bu128);
     assert!(alloc.dbg_is_empty());
 
     // Now layout will grow
 
-    let barray = LocalBox::new_in([42u8; 55], alloc.handle());
+    let barray = Box::<_, CQueueAlloc>::new_in([42u8; 55], alloc.handle());
     assert_eq!(alloc.dbg_alloc_total(), 56); // will be aligned for free node, with align 8
     drop(barray);
     assert!(alloc.dbg_is_empty());
 
-    let barray = LocalBox::new_in([42u8; 128], alloc.handle());
+    let barray = Box::<_, CQueueAlloc>::new_in([42u8; 128], alloc.handle());
     assert_eq!(alloc.dbg_alloc_total(), 128); // will be aligned for free node, with align 8
     drop(barray);
     assert!(alloc.dbg_is_empty());
@@ -84,20 +84,25 @@ fn alloc_single_page_one_alloc_shared_allocator() {
 
 #[test]
 fn alloc_single_page_alloc_exceeds_page_size() {
-    let mut alloc = CQueueLLAllocatorInner::with_page_size(4096);
-    assert!(alloc
-        .handle()
-        .allocate(Layout::new::<[u8; 8000]>())
-        .is_err());
+    let mut alloc = CQueueAllocInner::with_page_size(4096);
+    assert!(
+        alloc
+            .handle()
+            .allocate(Layout::new::<[u8; 8000]>())
+            .is_err()
+    );
     // let _ = Box::new_in([42u8; 8000], alloc.handle());
 }
 
 #[test]
 fn alloc_single_page_list_alloc() {
-    let mut alloc = CQueueLLAllocatorInner::with_page_size(4096);
+    let mut alloc = CQueueAllocInner::with_page_size(4096);
     let mut boxes = Vec::new();
     for i in 0..10 {
-        boxes.push(LocalBox::new_in([i as u8; 400], alloc.handle()));
+        boxes.push(Box::<_, CQueueAlloc>::new_in(
+            [i as u8; 400],
+            alloc.handle(),
+        ));
     }
 
     // 4000 byte
@@ -127,10 +132,10 @@ fn alloc_multiple_pages_same_size_allocation() {
         s: String,
     }
 
-    let mut alloc = CQueueLLAllocatorInner::with_page_size(4096);
+    let mut alloc = CQueueAllocInner::with_page_size(4096);
     let mut boxes = Vec::new();
     for _ in 0..100 {
-        boxes.push(LocalBox::new_in(
+        boxes.push(Box::<_, CQueueAlloc>::new_in(
             A {
                 bytes: [0; 32],
                 int: 42,
@@ -150,15 +155,15 @@ fn alloc_multiple_pages_same_size_allocation() {
 
 #[test]
 fn alloc_multiple_pages_skip_to_small_elements() {
-    let mut alloc = CQueueLLAllocatorInner::with_page_size(4096);
-    let b1 = LocalBox::new_in([0u8; 2500], alloc.handle());
+    let mut alloc = CQueueAllocInner::with_page_size(4096);
+    let b1 = Box::<_, CQueueAlloc>::new_in([0u8; 2500], alloc.handle());
     assert_eq!(alloc.dbg_alloc_total(), 2504); // align
     assert_eq!(alloc.dbg_pages(), 1);
 
     // remaining bytes of page 1 were skipped
     // since elements are asssumed to be 2500 bytes big
 
-    let b2 = LocalBox::new_in([0u8; 128], alloc.handle());
+    let b2 = Box::<_, CQueueAlloc>::new_in([0u8; 128], alloc.handle());
     assert_eq!(alloc.dbg_alloc_total(), 2504 + 128); // align
     assert_eq!(alloc.dbg_pages(), 2);
 
@@ -185,10 +190,10 @@ fn alloc_16_byteboxes() {
 
     assert_eq!(std::mem::size_of::<Word>(), 16);
 
-    let mut alloc = CQueueLLAllocatorInner::with_page_size(4096);
+    let mut alloc = CQueueAllocInner::with_page_size(4096);
     let mut list = Vec::new();
     for _ in 1..10 {
-        let b = LocalBox::new_in(Word::new(), alloc.handle());
+        let b = Box::<_, CQueueAlloc>::new_in(Word::new(), alloc.handle());
         list.push(b);
     }
     alloc.info();
@@ -202,7 +207,7 @@ fn alloc_16_byteboxes() {
     alloc.info();
 
     for _ in 1..10 {
-        let b = LocalBox::new_in(Word::new(), alloc.handle());
+        let b = Box::<_, CQueueAlloc>::new_in(Word::new(), alloc.handle());
         std::mem::forget(b);
     }
 

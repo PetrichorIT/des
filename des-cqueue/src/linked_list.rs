@@ -1,15 +1,15 @@
-use super::{EventHandle, alloc::CQueueLLAllocator, boxed::LocalBox};
+use super::{EventHandle, alloc::CQueueAlloc};
 use std::{fmt::Debug, time::Duration};
 
 pub(crate) struct DualLinkedList<E> {
-    alloc: CQueueLLAllocator,
-    head: LocalBox<EventNode<E>>,
-    tail: LocalBox<EventNode<E>>,
+    alloc: CQueueAlloc,
+    head: Box<EventNode<E>, CQueueAlloc>,
+    tail: Box<EventNode<E>, CQueueAlloc>,
     len: usize,
 }
 
 #[derive(Debug, Clone)]
-pub struct EventNode<E> {
+pub(crate) struct EventNode<E> {
     pub(super) value: Option<E>,
     pub(super) time: Duration,
 
@@ -19,10 +19,8 @@ pub struct EventNode<E> {
     pub(super) next: *mut EventNode<E>,
 }
 
-// IMPL: DLL
-
 impl<T> DualLinkedList<T> {
-    pub(super) fn new(alloc: CQueueLLAllocator) -> Self {
+    pub(super) fn new(alloc: CQueueAlloc) -> Self {
         let mut head = EventNode::empty(Duration::ZERO, alloc);
         let mut tail = EventNode::empty(Duration::MAX, alloc);
 
@@ -54,7 +52,7 @@ impl<T> DualLinkedList<T> {
             while !(*cur).next.is_null() {
                 if (*cur).id == handle.id {
                     // remove
-                    let mut cur = LocalBox::from_raw_in(cur, self.alloc);
+                    let cur = Box::from_raw_in(cur, self.alloc);
                     (*cur.prev).next = cur.next;
                     (*cur.next).prev = cur.prev;
                     self.len -= 1;
@@ -135,7 +133,7 @@ impl<T> DualLinkedList<T> {
 
     /// Removes the element with the earliest time from the queue.
     pub(super) fn pop_min(&mut self) -> Option<(T, Duration)> {
-        let mut node = unsafe { LocalBox::from_raw_in(self.head.next, self.alloc) };
+        let node = unsafe { Box::from_raw_in(self.head.next, self.alloc) };
         if node.next.is_null() {
             // The node that would have been returned is the tail.
             // Thus forgett this Box, since the tail is allready owned by self.
@@ -179,8 +177,8 @@ impl<T> Drop for DualLinkedList<T> {
 // IMPL: Node
 
 impl<T> EventNode<T> {
-    pub(super) fn empty(time: Duration, alloc: CQueueLLAllocator) -> LocalBox<EventNode<T>> {
-        LocalBox::new_in(
+    pub(super) fn empty(time: Duration, alloc: CQueueAlloc) -> Box<EventNode<T>, CQueueAlloc> {
+        Box::new_in(
             Self {
                 value: None,
                 id: 0,
@@ -196,9 +194,9 @@ impl<T> EventNode<T> {
         value: T,
         time: Duration,
         id: usize,
-        alloc: CQueueLLAllocator,
-    ) -> LocalBox<EventNode<T>> {
-        LocalBox::new_in(
+        alloc: CQueueAlloc,
+    ) -> Box<EventNode<T>, CQueueAlloc> {
+        Box::new_in(
             Self {
                 value: Some(value),
                 time,
@@ -211,7 +209,7 @@ impl<T> EventNode<T> {
     }
 
     #[allow(clippy::boxed_local)]
-    fn into_inner(mut this: LocalBox<Self>) -> (T, Duration) {
+    fn into_inner(mut this: Box<Self, CQueueAlloc>) -> (T, Duration) {
         // SAFTEY:
         // This function may only be applied to nodes that are
         // neither head nor tail. Such notes allways contain a value
