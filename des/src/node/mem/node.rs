@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{ptr, sync::Arc};
 
 use des_sync_utils::SwapLock;
 use tokio::task::JoinHandle;
@@ -8,7 +8,7 @@ use crate::{
     module::{Prop, PropType, Props, RawProp, UnwindBehaviour},
     node::{
         ProcessingCtx, PtrHandler,
-        mem::{Ptr, shared::Shared},
+        mem::{Ptr, container::Container, shared::Shared},
     },
     runtime::Globals,
 };
@@ -117,7 +117,7 @@ impl NodePtr {
     /// use des::prelude::*;
     ///
     /// # let node = NodePtr::create();
-    /// let sid = node.prop::<u32>("sid").expect("cannot retrieve");
+    /// let sid = node.prop::<u32>("sid").unwrap();
     /// ```
     ///
     /// # Errors
@@ -176,6 +176,26 @@ impl NodePtr {
         self.shared().get_object()
     }
 
+    /// Retrieves the aggregation wrapper for the value of type `T`
+    /// if there is one. This *does not* create a new `Ptr`, but rather
+    /// returns an already existing one wrapping the value.
+    ///
+    /// Will return None if no wrapping pointer could be detected.
+    ///
+    /// # Panics
+    ///
+    /// If the value is not wrapped by a pointer and the prior memory region is uninitialized
+    /// this function may segfault.
+    pub fn get_ptr_for<T: 'static>(&self, self_ptr: &T) -> Option<Ptr<T>> {
+        self.shared()
+            .get_objects()
+            .into_iter()
+            .find(|ptr| ptr::from_ref::<T>(ptr) == ptr::from_ref(self_ptr))
+            // SAFETY:
+            // TODO: this is not safe it might segfault. However if not node-ptr can be found, it might be ok
+            .or_else(|| unsafe { Container::<T>::infer_from_value(self_ptr).map(Ptr::from_raw) })
+    }
+
     /// Retrieves **all** objects of type `T` attached to this node.
     ///
     /// # Examples
@@ -227,7 +247,7 @@ impl NodePtr {
     // - gates() -> multiple objects retrival (get_objects())
     // - shutdown/restart ????
     // - spawner() - relevant for props and registration with at_sim_time
-    // - unwind hebaviour
+    // - unwind behaviour
     //
     // TODO:
     //

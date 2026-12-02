@@ -3,7 +3,7 @@ use std::{borrow::Cow, fmt::Debug};
 use crate::{
     Error,
     message::{Message, MessageBody},
-    node::ProcessingCtx,
+    node::{ProcessingCtx, Ptr, current},
 };
 
 /// A handler that can receive messages from internal and external sources
@@ -37,7 +37,20 @@ pub trait Handler: 'static {
         let _ = ctx;
         Ok(())
     }
+
+    /// Retrieves
+    fn as_ptr(&self) -> Ptr<Self>
+    where
+        Self: Sized,
+    {
+        current()
+            .get_ptr_for(self)
+            .expect(PANIC_CANNOT_GET_SELF_PTR)
+    }
 }
+
+const PANIC_CANNOT_GET_SELF_PTR: &str =
+    "cannot retrive Ptr<Self>, handler is not on the active node";
 
 /// A handler ID to register a handler in the fabric of a node
 #[derive(Default, Clone, PartialEq, Eq, Hash)]

@@ -24,7 +24,7 @@ use fxhash::FxHashMap;
 use crate::{
     message::Body,
     node::{Handler, NodePtr, ProcessingCtx, Ptr, PtrDyn, current, schedule_event},
-    runtime::{HandlerActivationEvent, NetEvents},
+    runtime::{Activation, ActivationType, HandlerActivationEvent, NetEvents},
     time::SimTime,
 };
 
@@ -165,7 +165,7 @@ impl Ptr<SignalTx> {
         }
 
         let signal = Signal {
-            source: me,
+            source: me.clone(),
             code: signal,
             body,
         };
@@ -173,13 +173,22 @@ impl Ptr<SignalTx> {
         for subscriber in subscribers {
             let signal = signal.clone();
             let sub = subscriber.clone();
+
             schedule_event(
                 NetEvents::HandlerActivationEvent(HandlerActivationEvent {
-                    handler: subscriber.downcast::<dyn Handler>(|v| v),
-                    activation: Box::new(move |ctx| {
-                        assert!(PtrDyn::ptr_eq(&ctx.active(), &sub));
-                        sub.on_signal(ctx, signal);
-                    }),
+                    activation: Activation {
+                        handler: sub.downcast::<dyn Handler>(|v| v),
+                        initiator: me
+                            .active_ctx()
+                            .map_or_default(|ctx| ctx.call_signature().clone()),
+                        call_signature: sub
+                            .container_header()
+                            .registration()
+                            .cloned()
+                            .unwrap_or_default(),
+                        typ: ActivationType::Dispatch,
+                    },
+                    activation_fn: Box::new(move |ctx| sub.on_signal(ctx, signal)),
                 }),
                 at,
             );

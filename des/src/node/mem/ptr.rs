@@ -9,7 +9,7 @@ use crate::{
     Error,
     message::Message,
     node::{
-        Handler, HandlerId, ProcessingCtx,
+        Handler, HandlerId,
         mem::{
             container::{Container, ContainerPtrShared},
             node::NodePtr,
@@ -297,12 +297,6 @@ impl PtrDyn<dyn Handler> {
     #[must_use]
     pub fn current() -> Option<Self> {
         NodePtr::current().and_then(|v| v.active_handler())
-    }
-
-    pub(crate) fn handle_activation(&self, f: impl FnOnce(ProcessingCtx)) -> Result<(), Error> {
-        self.container_header()
-            .shared_mut()
-            .handle_activation(self.clone(), f)
     }
 
     pub(crate) fn receive_message(&self, msg: Message) -> Result<(), Error> {

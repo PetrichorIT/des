@@ -6,7 +6,7 @@ use crate::{
     module::{
         ModuleContext, ModuleRef, SIGNAL_MODULE_PANICED, SIGNAL_SIM_START_DONE, Signal, State, emit,
     },
-    node::{self, NodePtr, ProcessingCtx, PtrHandler},
+    node::{self, HandlerId, NodePtr, ProcessingCtx, PtrHandler},
     runtime::{
         EventExecutionContext,
         event::{EventSink, SimLifecycle},
@@ -109,16 +109,41 @@ pub struct HandlerActivationEvent {
     /// The handler that will be used to create the inital activation, where the closure is
     /// evaluated. Note that this event will not call any `Handler` specific APIs but leaf the
     /// activation to the closure
-    pub handler: PtrHandler,
+    pub activation: Activation,
     /// The activation that performs the event actions. The closure is provided
     /// with a CTX to judge the execution enviroment.
-    pub activation: Box<dyn FnOnce(ProcessingCtx) + Send>,
+    pub activation_fn: Box<dyn FnOnce(ProcessingCtx) + Send>,
+}
+
+/// An general activation event
+#[derive(Debug, Clone)]
+pub struct Activation {
+    /// A ptr to the currently active
+    pub handler: PtrHandler,
+    /// The activation source
+    pub initiator: HandlerId,
+    /// The calling signature
+    pub call_signature: HandlerId,
+    /// The activation type
+    #[allow(unused)]
+    pub typ: ActivationType,
+}
+
+/// The activation type
+#[derive(Debug, Clone, Copy)]
+pub enum ActivationType {
+    /// Dispatched froom another handler
+    Dispatch,
+    /// Direct inlined-called from another handler
+    DirectCall,
+    /// Some lifecycle event
+    Lifecycle,
 }
 
 impl HandlerActivationEvent {
     fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
         node::activate();
-        self.handler.handle_activation(self.activation).unwrap();
+        self.activation.execute(self.activation_fn).unwrap();
         node::deactivate().finish_non_exclusive(rt)
     }
 }
@@ -126,7 +151,7 @@ impl HandlerActivationEvent {
 impl Debug for HandlerActivationEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HandlerActivationEvent")
-            .field("handler", &self.handler)
+            .field("activation", &self.activation)
             .finish_non_exhaustive()
     }
 }
@@ -538,7 +563,7 @@ impl ModuleRef {
 
         // Mark the modules state
         #[cfg(feature = "log-internal")]
-        tracing::debug!("Shuttind down module and restaring at {:?}", restart_at);
+        tracing::debug!("Shutting down module and restaring at {:?}", restart_at);
         self.ctx.state.set(State::Shutdown);
 
         // drop the rt, to prevent all async activity from happening.

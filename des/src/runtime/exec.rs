@@ -85,7 +85,9 @@ impl EventExecutionContext {
     }
 
     #[inline]
+    #[track_caller]
     pub(crate) fn schedule_event(&self, event: NetEvents, time: SimTime) {
+        debug_assert!(time >= SimTime::now(), "no time travel");
         self.inner.lock().events.push((event, time));
     }
 }

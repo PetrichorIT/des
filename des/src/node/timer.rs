@@ -5,7 +5,7 @@ use super::{Handler, ProcessingCtx, Ptr};
 use crate::{
     Error,
     message::Message,
-    node::{HandlerId, PtrDyn, schedule_node_activation_with_handler},
+    node::{HandlerId, PtrDyn, schedule_message},
     time::SimTime,
 };
 
@@ -87,7 +87,7 @@ impl ProcessingCtx {
     pub fn timers<T: TimerCallback>(&self) -> Timers {
         Timers {
             handler: self.active().recast::<T, dyn TimerCallback>(|v| v).unwrap(),
-            handler_id: self.node().active_ctx().unwrap().call_signature(),
+            handler_id: self.node().active_ctx().unwrap().call_signature().clone(),
             shared: self.get_object().unwrap_or_else(|| {
                 let timers = Ptr::new(TimersImpl::default());
                 self.attach(&timers);
@@ -154,7 +154,7 @@ impl TimersImpl {
         {
             let wakeup = ScheduledWakeup { time: deadline };
             tracing::info!(target: "core/timer", "scheduled wakeup for {deadline:?}");
-            schedule_node_activation_with_handler(Message::default(), deadline, me.as_handler());
+            schedule_message(Message::default(), deadline, me.as_handler());
             self.scheduled.borrow_mut().push(wakeup);
         }
         self.pending.borrow_mut().push(TimerEntry {

@@ -15,7 +15,7 @@ use std::{
 mod alloc;
 mod linked_list;
 
-pub(crate) use alloc::*;
+pub(crate) use alloc::CQueueAllocInner;
 use linked_list::DualLinkedList;
 
 /// A calender queue.
@@ -187,7 +187,7 @@ impl<E> CQueue<E> {
         }
     }
 
-    /// Removes an event from the CQueue
+    /// Removes an event from the `CQueue`
     #[allow(clippy::needless_pass_by_value)]
     pub fn cancel(&mut self, handle: EventHandle<E>) {
         if handle.time >= self.t_current {

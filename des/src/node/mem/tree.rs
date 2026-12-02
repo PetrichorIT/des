@@ -18,8 +18,8 @@ impl<T> HandlerTree<T> {
         self.root.insert(id.str.as_ref(), leaf);
     }
 
-    pub(super) fn find(&self, id: &HandlerId) -> Option<&T> {
-        self.root.find(id.str.as_ref())
+    pub(super) fn find(&self, id: &str) -> Option<&T> {
+        self.root.find(id)
     }
 
     pub(super) fn own(&mut self) -> HandlerTree<T> {

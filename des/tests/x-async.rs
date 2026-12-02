@@ -283,7 +283,7 @@ impl Handler for TimerSleepHandler {
             tracing::debug!("recv msg: {msg}");
             let wait_time = msg.header.kind as u64;
             tracing::info!(
-                "<{}> [{}] Waiting for timer",
+                "<{}> [{}] Waiting for timer {wait_time:?}s",
                 current().path(),
                 SimTime::now()
             );

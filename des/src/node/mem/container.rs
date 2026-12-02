@@ -1,7 +1,9 @@
 use std::{
     any::{TypeId, type_name},
     fmt::Debug,
+    mem::offset_of,
     ops::Deref,
+    ptr,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -16,9 +18,23 @@ pub(crate) struct Container<T: ?Sized> {
     pub(super) ocnt: AtomicUsize, // TODO: not really used yet,
     pub(super) type_id: TypeId,
     pub(super) registration: Option<HandlerId>, // registration as a handler
+    magic: u64,
+
     // Content
     pub(super) value: T,
 }
+
+const fn hash(s: &str, mut h: u64) -> u64 {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        h = (h ^ b[i] as u64).wrapping_mul(0x100_0000_01b3);
+        i += 1;
+    }
+    h
+}
+
+const MAGIC: u64 = hash(file!(), line!() as u64 * 31 + column!() as u64);
 
 #[derive(Debug)]
 #[repr(transparent)]
@@ -26,15 +42,52 @@ pub(crate) struct ContainerPtrShared<T: 'static> {
     ptr: *const Container<T>,
 }
 
+unsafe impl<T: Send> Send for ContainerPtrShared<T> {}
+
 pub(crate) struct ContainerPtrOwned {
     container: *mut Container<()>,
     type_id: TypeId,
     type_name: &'static str,
-
     v_drop: unsafe fn(*mut Container<()>),
 }
 
 impl<T: 'static> Container<T> {
+    #[allow(unused)]
+    pub(crate) unsafe fn infer_from_value(value: &T) -> Option<ContainerPtrShared<T>> {
+        let offset = offset_of!(Container<T>, value);
+        let rel_ptr = ptr::from_ref(value).cast::<u8>().wrapping_sub(offset);
+        let ptr = rel_ptr.cast::<Container<T>>();
+
+        // TODO: ensure that the wrapper acutally exist
+        unsafe {
+            if !ptr.is_aligned() {
+                return None;
+            }
+
+            // SAFETY:
+            // We only know the ptr is well-aligned, and there is a T at offet `offset`,
+            // thus this could produce a invalid memory access.
+            // - if this segfaults, nothing we can do about it
+            // - if this is not a Container<T> but still initialized memory,
+            // reading these fields (read-only) cannot create an issue.
+            //
+            // Caveats:
+            // - Segfaults
+            // - Random memory which matches MAGIC and TypeId
+            let container = &*ptr;
+            if container.magic != MAGIC {
+                return None;
+            }
+            if container.type_id != TypeId::of::<T>() {
+                return None;
+            }
+        }
+
+        let this = ContainerPtrShared { ptr };
+        this.register_reference();
+        Some(this)
+    }
+
     pub(crate) fn registration(&self) -> Option<&HandlerId> {
         self.registration.as_ref()
     }
@@ -58,6 +111,7 @@ impl<T: 'static> Container<T> {
             ocnt: AtomicUsize::new(1),
             type_id: TypeId::of::<T>(),
             registration: None,
+            magic: MAGIC,
             value,
         }));
         let ptr_owned = ContainerPtrOwned {

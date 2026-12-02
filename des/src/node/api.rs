@@ -3,6 +3,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::Error;
+use crate::node::Handler;
+use crate::runtime::{Activation, HandlerActivationEvent};
 use crate::{
     message::Message,
     node::{NodePtr, ProcessingCtx, PtrHandler},
@@ -94,11 +96,7 @@ const ERR_NO_CURRENT_CTX: &str = "cannot retrieve processing context, no node ha
 #[track_caller]
 pub fn schedule_at(msg: Message, time: SimTime) {
     assert!(time >= SimTime::now(), "cannot schedule events in the past");
-    schedule_node_activation_with_handler(
-        msg,
-        time,
-        PtrHandler::current().expect("must be current"),
-    );
+    schedule_message(msg, time, PtrHandler::current().expect("must be current"));
 }
 
 /// Schedules a message arrival to be executed in `dur` time.
@@ -111,10 +109,29 @@ pub fn schedule_in(msg: Message, dur: Duration) {
 
 /// TODO: Doc
 #[track_caller]
-pub fn schedule_node_activation_with_handler(msg: Message, time: SimTime, handler: PtrHandler) {
-    tracing::trace!(target: "core", "scheduled {time} {:?}", handler);
+pub fn schedule_message(msg: Message, time: SimTime, handler: PtrHandler) {
     EXEC_CTX.schedule_event(
         NetEvents::HandlerMessageReceiveEvent(HandlerMessageReceiveEvent { handler, msg }),
+        time,
+    );
+}
+
+/// Schedules a event level handler activation using a specific closure
+///
+/// # Panics
+///
+/// This function panics if the provided handler is not of type `T`.
+pub fn schedule_activation<T: Handler + Send>(
+    activation: Activation,
+    time: SimTime,
+    act: impl FnOnce(&T, ProcessingCtx) + Send + 'static,
+) {
+    let typed = activation.handler.typed::<T>().expect("failed");
+    EXEC_CTX.schedule_event(
+        NetEvents::HandlerActivationEvent(HandlerActivationEvent {
+            activation_fn: Box::new(move |ctx| act(&typed, ctx)),
+            activation,
+        }),
         time,
     );
 }

@@ -1,7 +1,6 @@
 use std::{
     any::{Any, TypeId},
     cell::LazyCell,
-    collections::VecDeque,
     fmt::Debug,
     fs::{self, File},
     io::{BufWriter, Write},
@@ -25,8 +24,11 @@ use crate::{
     Error, ErrorKind, Failure, JoinErrorKind, ObjectPath,
     message::Message,
     module::{Prop, PropType, Props, RawProp, UnwindBehaviour},
-    node, random,
-    runtime::{Globals, NetEvents, NodeLifcycleEventKind, NodeLifecycleEvent},
+    node::{self, PtrDyn, schedule_activation, schedule_message},
+    random,
+    runtime::{
+        Activation, ActivationType, Globals, NetEvents, NodeLifcycleEventKind, NodeLifecycleEvent,
+    },
     time::{Driver, SimTime, TimerSlot},
 };
 
@@ -65,7 +67,6 @@ pub(super) struct HandlerRef {
 
 #[derive(Debug)]
 struct ProcessingSourceCtx {
-    pending: VecDeque<(HandlerId, HandlerId, Message)>,
     activation: Option<Activation>,
 
     tasks: LocalSet,
@@ -74,22 +75,8 @@ struct ProcessingSourceCtx {
     joining: Vec<JoinHandle<()>>,
 }
 
-#[derive(Debug)]
-struct Activation {
-    handler: PtrHandler,
-    initiator: HandlerId,
-    call_signature: HandlerId,
-
-    #[allow(unused)]
-    typ: ActivationType,
-}
-
-#[derive(Debug)]
-enum ActivationType {
-    Dispatch,
-    DirectCall,
-    Lifecycle,
-}
+const PANIC_TOKIO_RUNTIME_FAILED: &str = "failed to build tokio runtime at startup";
+const PANIC_GLOBALS_DROPPED: &str = "could not retrieve globals, simulation shutting down";
 
 impl Shared {
     pub(super) fn create() -> Box<Shared> {
@@ -103,7 +90,6 @@ impl Shared {
             props: Props::default(),
             unwind_behaviour: UnwindBehaviour::default(),
             proc: ProcessingSourceCtx {
-                pending: VecDeque::default(),
                 activation: None,
 
                 tasks: LocalSet::new(),
@@ -117,7 +103,7 @@ impl Shared {
                         builder
                             .rng_seed(RngSeed::from_bytes(&random::<u64>().to_le_bytes()))
                             .build()
-                            .expect("Failed to build tokio runtime"),
+                            .expect(PANIC_TOKIO_RUNTIME_FAILED),
                     )
                 }),
                 driver: Some(Driver::new()),
@@ -138,7 +124,7 @@ impl Shared {
 
     #[inline]
     pub(super) fn globals(&self) -> Arc<Globals> {
-        self.globals.upgrade().expect("globals dropped")
+        self.globals.upgrade().expect(PANIC_GLOBALS_DROPPED)
     }
 
     #[inline]
@@ -302,18 +288,12 @@ impl Shared {
         );
 
         self.tree.iter().for_each(|leaf| {
-            assert_eq!(
+            assert!(
                 self.objects
                     .iter()
-                    .find(|e| e.id() == leaf.type_id)
-                    .map(|e| e.as_shared().as_ptr()),
-                Some(leaf.ptr)
+                    .any(|e| e.id() == leaf.type_id && e.as_shared().as_ptr() == leaf.ptr)
             );
         });
-    }
-
-    fn next(&mut self) -> Option<(HandlerId, HandlerId, Message)> {
-        self.proc.pending.pop_front()
     }
 
     pub(super) fn get_object<U: 'static>(&self) -> Option<Ptr<U>> {
@@ -331,6 +311,10 @@ impl Shared {
             .filter(|oref| oref.id() == id)
             .map(|leaf| Ptr::from_raw(leaf.as_shared()))
             .collect()
+    }
+
+    pub(super) fn get_handler(&self, id: &str) -> Option<PtrHandler> {
+        self.tree.find(id).map(PtrDyn::from_tree)
     }
 
     pub(super) fn join(&mut self, handle: JoinHandle<()>) {
@@ -370,7 +354,20 @@ pub struct ProcessingCtx {
     active: PtrHandler,
 }
 
+const PANIC_NO_SUCH_HANDLER: &str = "no such handler";
+
 impl Activation {
+    pub(crate) fn execute(
+        self,
+        f: Box<dyn FnOnce(ProcessingCtx) + Send + 'static>,
+    ) -> Result<(), Error> {
+        self.handler
+            .container_header()
+            .shared_mut()
+            .handle_activation(self.clone(), f)
+        // TODO: remove clone
+    }
+
     fn span(&self) -> tracing::Span {
         tracing::trace_span!("", sig=?self.call_signature)
     }
@@ -388,8 +385,8 @@ impl ProcessingCtx {
     /// The handler that dispatched this packet if there is one.
     /// Else `HandlerId::NULL`
     #[must_use]
-    pub fn src(&self) -> HandlerId {
-        self.src.clone()
+    pub fn src(&self) -> &HandlerId {
+        &self.src
     }
 
     /// The signature under which the executing handler was called.
@@ -397,8 +394,8 @@ impl ProcessingCtx {
     /// This might differ from `active().registration()` because of fabric
     /// fallback matching rules.
     #[must_use]
-    pub fn call_signature(&self) -> HandlerId {
-        self.call_signature.clone()
+    pub fn call_signature(&self) -> &HandlerId {
+        &self.call_signature
     }
 
     /// The executing handler
@@ -407,15 +404,48 @@ impl ProcessingCtx {
         self.active.clone()
     }
 
-    /// Dispatch a messge to another handler
+    /// Gets a handler based on the handler ID
+    #[must_use]
+    pub fn get_handler(&self, id: &str) -> Option<PtrHandler> {
+        self.active.container_header().shared().get_handler(id)
+    }
+
+    /// Dispatches a call to another handler
+    ///
+    /// # Panics
+    ///
+    /// This function panics if there is no such handler.
+    pub fn dispatch<H: Handler + Send>(
+        &self,
+        handler_id: &str,
+        f: impl FnOnce(&H, ProcessingCtx) + Send + 'static,
+    ) {
+        let handler = self.get_handler(handler_id).expect(PANIC_NO_SUCH_HANDLER);
+        schedule_activation(
+            Activation {
+                handler,
+                initiator: self.call_signature.clone(),
+                call_signature: handler_id.into(),
+                typ: ActivationType::Dispatch,
+            },
+            SimTime::now(),
+            f,
+        );
+    }
+
+    /// Sends a messge to another handler
     ///
     /// This is an out-of-band API. If this function returned, the
     /// message is queued for dispatch, but the handler will not yet been invokeds
     ///
     /// Use other APIs for direct calls.
-    pub fn dispatch(&self, msg: Message, to: HandlerId) {
-        let queue = &mut self.active.container_header().shared_mut().proc.pending;
-        queue.push_back((self.call_signature.clone(), to, msg));
+    ///
+    /// # Panics
+    ///
+    /// This function panics if no handler can be found under the registration
+    pub fn send_to(&self, msg: Message, handler: &str) {
+        let handler = self.get_handler(handler).expect(PANIC_NO_SUCH_HANDLER);
+        schedule_message(msg, SimTime::now(), handler);
     }
 
     pub(crate) fn with_harness<R>(
@@ -547,11 +577,16 @@ impl Shared {
         self.proc.driver = Some(driver);
     }
 
+    fn finish(&mut self, guard: NodeActiveGuard) {
+        self.proc.activation = None;
+        self.driver_schedule_wakeups();
+        drop(guard);
+    }
+
     // Todo: itr is not fae scine multi access to tree when atsimstart creates new handlers
 
     pub(crate) fn at_sim_start(&mut self) {
         let guard = NodePtr::set_currently_active(NodePtr::from_raw(self));
-
         self.driver_wakup_handles();
 
         for leaf in self.tree.iter().collect::<Vec<_>>() {
@@ -577,12 +612,11 @@ impl Shared {
             });
         }
 
-        self.continue_fabric_processing(&guard).unwrap();
+        self.finish(guard);
     }
 
     pub(crate) fn at_sim_end(&mut self) -> Result<(), Failure> {
         let guard = NodePtr::set_currently_active(NodePtr::from_raw(self));
-
         self.driver_wakup_handles();
 
         let mut errors = Vec::<Error>::new();
@@ -617,18 +651,18 @@ impl Shared {
             errors.extend(err);
         }
 
-        self.continue_fabric_processing(&guard)?;
-
         self.join_all_at_sim_end(&guard)?;
+
+        self.finish(guard);
 
         self.export_statistics_report()?;
 
         Ok(())
     }
 
+    #[allow(clippy::unnecessary_wraps)]
     pub(crate) fn wakeup(&mut self) -> Result<(), Failure> {
         let guard = NodePtr::set_currently_active(NodePtr::from_raw(self));
-
         self.driver_wakup_handles();
 
         let mut errors = Vec::<Error>::new();
@@ -654,25 +688,25 @@ impl Shared {
             errors.extend(err);
         }
 
-        self.continue_fabric_processing(&guard)?;
+        self.finish(guard);
 
         Ok(())
     }
 
+    #[allow(clippy::unnecessary_wraps)]
     pub(crate) fn handle_activation(
         &mut self,
-        handler: PtrHandler,
+        act: Activation,
         f: impl FnOnce(ProcessingCtx),
     ) -> Result<(), Error> {
         let guard = NodePtr::set_currently_active(NodePtr::from_raw(self));
         self.driver_wakup_handles();
 
-        let act = Activation {
-            handler,
-            initiator: HandlerId::NULL,
-            call_signature: HandlerId::NULL,
-            typ: ActivationType::DirectCall,
-        };
+        eprintln!(
+            "{:?}: proc({}, ...)",
+            act.handler.container_header().registration().unwrap(),
+            self.path
+        );
 
         let ctx = ProcessingCtx::from_activation(&act);
         self.proc.activation = Some(act);
@@ -684,26 +718,51 @@ impl Shared {
             yield_now().await;
         });
 
-        self.proc.activation = None;
-
-        self.continue_fabric_processing(&guard)
+        self.finish(guard);
+        Ok(())
     }
 
     #[allow(clippy::needless_pass_by_value)]
-    pub(crate) fn receive_message(&mut self, entry: PtrHandler, msg: Message) -> Result<(), Error> {
+    pub(crate) fn receive_message(
+        &mut self,
+        handler: PtrHandler,
+        msg: Message,
+    ) -> Result<(), Error> {
         let guard = NodePtr::set_currently_active(NodePtr::from_raw(self));
+        self.driver_wakup_handles();
 
         // TODO: find a better impl
         let leaf_id = self
             .tree
             .iter()
-            .find(|v| v.ptr == entry.container_header())
+            .find(|v| v.ptr == handler.container_header())
             .map(|v| v.id.clone())
             .unwrap();
 
-        self.proc.pending.push_back((HandlerId::NULL, leaf_id, msg));
+        eprintln!("{}: proc({leaf_id:?}, ...)", self.path);
+        let act = Activation {
+            handler: handler.clone(),
+            initiator: HandlerId::NULL, // TODO: add extension to indicate local dispatch
+            call_signature: leaf_id,
+            typ: ActivationType::Dispatch,
+        };
 
-        self.continue_fabric_processing(&guard)
+        let ctx = ProcessingCtx::from_activation(&act);
+        self.proc.activation = Some(act);
+
+        self.proc.tasks.block_on(&self.proc.rt, async {
+            let mut result = Ok(());
+            Harness::new(self)
+                .exec(|| result = handler.receive(ctx, msg))
+                .catch();
+            result?;
+
+            yield_now().await;
+            Ok::<(), crate::Error>(())
+        })?;
+
+        self.finish(guard);
+        Ok(())
     }
 
     fn export_statistics_report(&mut self) -> Result<(), Failure> {
@@ -735,40 +794,6 @@ impl Shared {
                 )?;
             }
         }
-        Ok(())
-    }
-
-    fn continue_fabric_processing(&mut self, _guard: &NodeActiveGuard) -> Result<(), Error> {
-        self.driver_wakup_handles();
-
-        while let Some((src, dst, msg)) = self.next() {
-            eprintln!("{}: proc({src:?}, {dst:?}, ...)", self.path);
-            let handler = self.find(&dst).unwrap();
-            let act = Activation {
-                handler: handler.clone(),
-                initiator: src.clone(),
-                call_signature: dst,
-                typ: ActivationType::Dispatch,
-            };
-
-            let ctx = ProcessingCtx::from_activation(&act);
-            self.proc.activation = Some(act);
-
-            self.proc.tasks.block_on(&self.proc.rt, async {
-                let mut result = Ok(());
-                Harness::new(self)
-                    .exec(|| result = handler.receive(ctx, msg))
-                    .catch();
-                result?;
-
-                yield_now().await;
-                Ok::<(), crate::Error>(())
-            })?;
-
-            self.proc.activation = None;
-        }
-
-        self.driver_schedule_wakeups();
         Ok(())
     }
 
@@ -814,7 +839,9 @@ impl Shared {
     }
 
     fn find(&self, id: &HandlerId) -> Option<PtrHandler> {
-        self.tree.find(id).map(|v| PtrHandler::from_tree(v))
+        self.tree
+            .find(id.as_ref())
+            .map(|v| PtrHandler::from_tree(v))
     }
 }
 

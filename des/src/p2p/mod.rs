@@ -4,7 +4,7 @@ use crate::{
     channel::SendError,
     message::{Message, MessageBody},
     node::{
-        Handler, HandlerId, NodePtr, ProcessingCtx, Ptr, schedule_node_activation_with_handler,
+        Handler, HandlerId, NodePtr, ProcessingCtx, Ptr, schedule_message,
         timer::{TimerCallback, Timers},
     },
     time::SimTime,
@@ -188,7 +188,7 @@ impl PointToPointDevice {
 
     fn send_start(
         &self,
-        caller: HandlerId,
+        caller: &HandlerId,
         timers: &Timers,
         ctx: &ProcessingCtx,
         msg: Message,
@@ -196,7 +196,7 @@ impl PointToPointDevice {
     ) -> Result<(), SendError> {
         let mut conn = self.conn.borrow_mut();
         let Some(conn) = conn.as_mut() else {
-            ctx.dispatch(msg, caller);
+            ctx.send_to(msg, caller.as_ref());
             return Ok(());
         };
 
@@ -252,7 +252,7 @@ impl PointToPointDevice {
 
     fn on_receive(&self, ctx: &ProcessingCtx, msg: Message) {
         let dispatch = self.dispatch.borrow();
-        ctx.dispatch(msg, dispatch.clone());
+        ctx.send_to(msg, dispatch.as_ref());
     }
 }
 
@@ -267,7 +267,7 @@ impl Connection {
 
         tracing::debug!(target: "gate/p2p", "send packet");
 
-        schedule_node_activation_with_handler(
+        schedule_message(
             msg,
             now + transmission_delay + propagation_delay,
             self.remote.as_handler(),
