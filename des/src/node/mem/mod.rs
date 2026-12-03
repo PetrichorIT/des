@@ -48,6 +48,7 @@
 //! cast Ptr<T> as Ptr<dyn TimerCompat> to offload the API. Maybe also for generic traits, then
 //! that would require Ptr<T> where T: Trait -> Ptr<dyn Trait>
 
+mod activation;
 mod container;
 mod node;
 mod ptr;
@@ -58,6 +59,7 @@ mod weak;
 #[cfg(test)]
 mod tests;
 
+pub use self::activation::{Activation, ActivationMetadata, ActivationType};
 pub use self::node::NodePtr;
 pub use self::ptr::{Ptr, PtrDyn, PtrHandler};
 pub use self::shared::ProcessingCtx;

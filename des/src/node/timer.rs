@@ -23,7 +23,6 @@ pub trait TimerCallback: Handler {
 #[derive(Debug)]
 pub struct Timers {
     handler: PtrDyn<dyn TimerCallback>,
-    handler_id: HandlerId,
     shared: Ptr<TimersImpl>,
 }
 
@@ -42,7 +41,6 @@ pub struct TimersImpl {
 #[derive(Debug)]
 struct TimerEntry {
     handler: PtrDyn<dyn TimerCallback>,
-    handler_id: HandlerId,
     deadline: SimTime,
     msg: Message,
 }
@@ -87,7 +85,6 @@ impl ProcessingCtx {
     pub fn timers<T: TimerCallback>(&self) -> Timers {
         Timers {
             handler: self.active().recast::<T, dyn TimerCallback>(|v| v).unwrap(),
-            handler_id: self.node().active_ctx().unwrap().call_signature().clone(),
             shared: self.get_object().unwrap_or_else(|| {
                 let timers = Ptr::new(TimersImpl::default());
                 self.attach(&timers);
@@ -106,7 +103,6 @@ impl ProcessingCtx {
     pub fn timers_for<T: TimerCallback>(&self, handler: &Ptr<T>) -> Timers {
         Timers {
             handler: handler.cast::<dyn TimerCallback>(|v| v),
-            handler_id: handler.registration().unwrap(),
             shared: self.get_object().unwrap_or_else(|| {
                 let timers = Ptr::new(TimersImpl::default());
                 self.attach(&timers);
@@ -120,7 +116,7 @@ impl ProcessingCtx {
 impl Timers {
     /// Schedules a wakeup with the message as the contained identifer.
     pub fn schedule(&self, msg: Message, deadline: SimTime) {
-        self.schedule_for(msg, deadline, self.handler.clone(), self.handler_id.clone());
+        self.schedule_for(msg, deadline, self.handler.clone());
     }
 
     /// Schedules a wakeup for a specifc handler, with the message as the contained identifer.
@@ -129,10 +125,8 @@ impl Timers {
         msg: Message,
         deadline: SimTime,
         handler: PtrDyn<dyn TimerCallback>,
-        handler_id: HandlerId,
     ) {
-        self.shared
-            .schedule(handler, handler_id, deadline, msg, &self.shared);
+        self.shared.schedule(handler, deadline, msg, &self.shared);
     }
 }
 
@@ -140,7 +134,6 @@ impl TimersImpl {
     fn schedule(
         &self,
         handler: PtrDyn<dyn TimerCallback>,
-        handler_id: HandlerId,
         deadline: SimTime,
         msg: Message,
         me: &Ptr<TimersImpl>,
@@ -159,7 +152,6 @@ impl TimersImpl {
         }
         self.pending.borrow_mut().push(TimerEntry {
             handler,
-            handler_id,
             deadline,
             msg,
         });
@@ -212,13 +204,11 @@ impl Ord for TimerEntry {
 }
 
 impl Handler for TimersImpl {
-    fn receive(&self, ctx: ProcessingCtx, _msg: Message) -> Result<(), Error> {
+    fn receive(&self, _: ProcessingCtx, _msg: Message) -> Result<(), Error> {
         self.on_wakeup(SimTime::now(), |entry| {
-            ctx.with_harness_raw(
-                entry.handler_id.clone(),
-                entry.handler.downcast::<dyn Handler>(|v| v),
-                |ctx, _| entry.handler.on_timeout(ctx, entry.msg),
-            );
+            entry
+                .handler
+                .execute(|v| v, |handler, ctx| handler.on_timeout(ctx, entry.msg));
         });
         Ok(())
     }

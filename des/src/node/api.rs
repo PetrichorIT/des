@@ -3,8 +3,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::Error;
-use crate::node::Handler;
-use crate::runtime::{Activation, HandlerActivationEvent};
+use crate::node::{Activation, Handler};
+use crate::runtime::HandlerActivationEvent;
 use crate::{
     message::Message,
     node::{NodePtr, ProcessingCtx, PtrHandler},
@@ -121,12 +121,13 @@ pub fn schedule_message(msg: Message, time: SimTime, handler: PtrHandler) {
 /// # Panics
 ///
 /// This function panics if the provided handler is not of type `T`.
+#[deprecated]
 pub fn schedule_activation<T: Handler + Send>(
     activation: Activation,
     time: SimTime,
     act: impl FnOnce(&T, ProcessingCtx) + Send + 'static,
 ) {
-    let typed = activation.handler.typed::<T>().expect("failed");
+    let typed = activation.ptr.typed::<T>().expect("failed");
     EXEC_CTX.schedule_event(
         NetEvents::HandlerActivationEvent(HandlerActivationEvent {
             activation_fn: Box::new(move |ctx| act(&typed, ctx)),

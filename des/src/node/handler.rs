@@ -7,7 +7,7 @@ use crate::{
 };
 
 /// A handler that can receive messages from internal and external sources
-pub trait Handler: 'static {
+pub trait Handler: Send + 'static {
     /// This function is called for each message dispatched to the handler.
     /// This includes:
     /// - internal messages dispatched by other handlers of the same node (via `dispatch`)

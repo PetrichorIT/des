@@ -4,7 +4,6 @@ use std::{
     fmt::Debug,
     fs::{self, File},
     io::{BufWriter, Write},
-    mem,
     ops::Deref,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
@@ -24,11 +23,9 @@ use crate::{
     Error, ErrorKind, Failure, JoinErrorKind, ObjectPath,
     message::Message,
     module::{Prop, PropType, Props, RawProp, UnwindBehaviour},
-    node::{self, PtrDyn, schedule_activation, schedule_message},
+    node::{self, Activation, ActivationMetadata, PtrDyn, schedule_message},
     random,
-    runtime::{
-        Activation, ActivationType, Globals, NetEvents, NodeLifcycleEventKind, NodeLifecycleEvent,
-    },
+    runtime::{Globals, NetEvents, NodeLifcycleEventKind, NodeLifecycleEvent},
     time::{Driver, SimTime, TimerSlot},
 };
 
@@ -355,30 +352,14 @@ pub struct ProcessingCtx {
 }
 
 const PANIC_NO_SUCH_HANDLER: &str = "no such handler";
-
-impl Activation {
-    pub(crate) fn execute(
-        self,
-        f: Box<dyn FnOnce(ProcessingCtx) + Send + 'static>,
-    ) -> Result<(), Error> {
-        self.handler
-            .container_header()
-            .shared_mut()
-            .handle_activation(self.clone(), f)
-        // TODO: remove clone
-    }
-
-    fn span(&self) -> tracing::Span {
-        tracing::trace_span!("", sig=?self.call_signature)
-    }
-}
+const PANIC_NOT_OF_TYPE_T: &str = "the provided object is not of type `T`";
 
 impl ProcessingCtx {
-    fn from_activation(act: &Activation) -> Self {
+    pub(super) fn from_activation(act: &Activation) -> Self {
         ProcessingCtx {
-            src: act.initiator.clone(),
-            call_signature: act.call_signature.clone(),
-            active: act.handler.clone(),
+            src: act.metadata.initiator.clone(),
+            call_signature: act.metadata.signature.clone(),
+            active: act.ptr.clone(),
         }
     }
 
@@ -418,17 +399,16 @@ impl ProcessingCtx {
     pub fn dispatch<H: Handler + Send>(
         &self,
         handler_id: &str,
-        f: impl FnOnce(&H, ProcessingCtx) + Send + 'static,
+        f: impl FnOnce(Ptr<H>, ProcessingCtx) + Send + 'static,
     ) {
         let handler = self.get_handler(handler_id).expect(PANIC_NO_SUCH_HANDLER);
-        schedule_activation(
-            Activation {
-                handler,
+        let typed = handler.typed::<H>().expect(PANIC_NOT_OF_TYPE_T);
+        typed.schedule_activation(
+            ActivationMetadata {
                 initiator: self.call_signature.clone(),
-                call_signature: handler_id.into(),
-                typ: ActivationType::Dispatch,
+                signature: handler_id.into(),
+                typ: node::ActivationType::Dispatch,
             },
-            SimTime::now(),
             f,
         );
     }
@@ -447,35 +427,11 @@ impl ProcessingCtx {
         let handler = self.get_handler(handler).expect(PANIC_NO_SUCH_HANDLER);
         schedule_message(msg, SimTime::now(), handler);
     }
-
-    pub(crate) fn with_harness<R>(
-        &self,
-        id: HandlerId,
-        f: impl FnOnce(ProcessingCtx, PtrHandler) -> R,
-    ) -> R {
-        self.active()
-            .container_header()
-            .shared_mut()
-            .with_harness(id, f)
-    }
-
-    #[allow(clippy::needless_pass_by_value)]
-    pub(crate) fn with_harness_raw<R>(
-        &self,
-        id: HandlerId,
-        handler: PtrHandler,
-        f: impl FnOnce(ProcessingCtx, PtrHandler) -> R,
-    ) -> R {
-        self.active()
-            .container_header()
-            .shared_mut()
-            .with_harness_raw(id, handler.clone(), f)
-    }
 }
 
 impl Shared {
     pub(crate) fn active_handler(&self) -> Option<PtrHandler> {
-        self.proc.activation.as_ref().map(|a| a.handler.clone())
+        self.proc.activation.as_ref().map(|a| a.ptr.clone())
     }
 
     pub(crate) fn active_ctx(&self) -> Option<ProcessingCtx> {
@@ -531,7 +487,25 @@ impl Shared {
         if error.is_empty() { Ok(()) } else { Err(error) }
     }
 
-    fn driver_wakup_handles(&mut self) {
+    pub(super) fn set_activation(&mut self, act: Activation) {
+        eprintln!("{:?}: proc({}, ...)", act.metadata.signature, self.path);
+        self.proc.activation = Some(act);
+    }
+
+    pub(super) fn set_stacked_activation(&mut self, act: Activation) -> Activation {
+        eprintln!("{:?}: -- proc({}, ...)", act.metadata.signature, self.path);
+        self.proc.activation.replace(act).expect("no stack")
+    }
+
+    pub(super) fn activation(&self) -> Option<&Activation> {
+        self.proc.activation.as_ref()
+    }
+
+    pub(super) fn get_tokio(&self) -> (&LocalSet, &Runtime) {
+        (&self.proc.tasks, &self.proc.rt)
+    }
+
+    pub(super) fn driver_wakup_handles(&mut self) {
         let driver = self.proc.driver.take();
         if let Some(mut driver) = driver {
             let bumpable = driver.bump();
@@ -577,7 +551,7 @@ impl Shared {
         self.proc.driver = Some(driver);
     }
 
-    fn finish(&mut self, guard: NodeActiveGuard) {
+    pub(super) fn finish(&mut self, guard: NodeActiveGuard) {
         self.proc.activation = None;
         self.driver_schedule_wakeups();
         drop(guard);
@@ -590,13 +564,8 @@ impl Shared {
         self.driver_wakup_handles();
 
         for leaf in self.tree.iter().collect::<Vec<_>>() {
-            let handler = PtrHandler::from_tree(leaf);
-            let act = Activation {
-                handler: handler.clone(),
-                initiator: leaf.id.clone(),
-                call_signature: leaf.id.clone(),
-                typ: ActivationType::Lifecycle,
-            };
+            let act = Activation::for_ref(leaf);
+            let handler = act.ptr.clone();
 
             let ctx = ProcessingCtx::from_activation(&act);
 
@@ -621,13 +590,8 @@ impl Shared {
 
         let mut errors = Vec::<Error>::new();
         for leaf in self.tree.iter().collect::<Vec<_>>() {
-            let handler = PtrHandler::from_tree(leaf);
-            let act = Activation {
-                handler: handler.clone(),
-                initiator: leaf.id.clone(),
-                call_signature: leaf.id.clone(),
-                typ: ActivationType::Lifecycle,
-            };
+            let act = Activation::for_ref(leaf);
+            let handler = act.ptr.clone();
 
             let ctx = ProcessingCtx::from_activation(&act);
 
@@ -667,14 +631,7 @@ impl Shared {
 
         let mut errors = Vec::<Error>::new();
         for leaf in self.tree.iter() {
-            let handler = PtrHandler::from_tree(leaf);
-            let act = Activation {
-                handler: handler.clone(),
-                initiator: leaf.id.clone(),
-                call_signature: leaf.id.clone(),
-                typ: ActivationType::Lifecycle,
-            };
-
+            let act = Activation::for_ref(leaf);
             self.proc.activation = Some(act);
 
             let err = self
@@ -693,35 +650,6 @@ impl Shared {
         Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps)]
-    pub(crate) fn handle_activation(
-        &mut self,
-        act: Activation,
-        f: impl FnOnce(ProcessingCtx),
-    ) -> Result<(), Error> {
-        let guard = NodePtr::set_currently_active(NodePtr::from_raw(self));
-        self.driver_wakup_handles();
-
-        eprintln!(
-            "{:?}: proc({}, ...)",
-            act.handler.container_header().registration().unwrap(),
-            self.path
-        );
-
-        let ctx = ProcessingCtx::from_activation(&act);
-        self.proc.activation = Some(act);
-
-        self.proc.tasks.block_on(&self.proc.rt, async {
-            let mut result = ();
-            Harness::new(self).exec(|| result = f(ctx)).catch();
-
-            yield_now().await;
-        });
-
-        self.finish(guard);
-        Ok(())
-    }
-
     #[allow(clippy::needless_pass_by_value)]
     pub(crate) fn receive_message(
         &mut self,
@@ -731,21 +659,12 @@ impl Shared {
         let guard = NodePtr::set_currently_active(NodePtr::from_raw(self));
         self.driver_wakup_handles();
 
-        // TODO: find a better impl
-        let leaf_id = self
-            .tree
-            .iter()
-            .find(|v| v.ptr == handler.container_header())
-            .map(|v| v.id.clone())
-            .unwrap();
-
-        eprintln!("{}: proc({leaf_id:?}, ...)", self.path);
-        let act = Activation {
-            handler: handler.clone(),
-            initiator: HandlerId::NULL, // TODO: add extension to indicate local dispatch
-            call_signature: leaf_id,
-            typ: ActivationType::Dispatch,
-        };
+        let act = Activation::for_receive(handler.clone());
+        eprintln!(
+            "{}: proc({:?}, ...)",
+            act.metadata.signature.as_ref(),
+            self.path
+        );
 
         let ctx = ProcessingCtx::from_activation(&act);
         self.proc.activation = Some(act);
@@ -795,53 +714,6 @@ impl Shared {
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn with_harness<R>(
-        &mut self,
-        id: HandlerId,
-        f: impl FnOnce(ProcessingCtx, PtrHandler) -> R,
-    ) -> R {
-        let Some(handler) = self.find(&id) else {
-            todo!("{id:?}")
-        };
-
-        self.with_harness_raw(id, handler, f)
-    }
-
-    /// A small
-    pub(crate) fn with_harness_raw<R>(
-        &mut self,
-        id: HandlerId,
-        handler: PtrHandler,
-        f: impl FnOnce(ProcessingCtx, PtrHandler) -> R,
-    ) -> R {
-        let act = Activation {
-            initiator: self
-                .proc
-                .activation
-                .as_ref()
-                .map_or(HandlerId::NULL, |a| a.call_signature.clone()),
-            handler: handler.clone(),
-            call_signature: id,
-            typ: ActivationType::DirectCall,
-        };
-        let ctx = ProcessingCtx::from_activation(&act);
-        let span = act.span();
-
-        let mut swap = Some(act);
-        mem::swap(&mut swap, &mut self.proc.activation);
-
-        let r = span.in_scope(|| f(ctx, handler));
-
-        self.proc.activation = swap;
-        r
-    }
-
-    fn find(&self, id: &HandlerId) -> Option<PtrHandler> {
-        self.tree
-            .find(id.as_ref())
-            .map(|v| PtrHandler::from_tree(v))
     }
 }
 

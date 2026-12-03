@@ -6,7 +6,7 @@ use crate::{
     module::{
         ModuleContext, ModuleRef, SIGNAL_MODULE_PANICED, SIGNAL_SIM_START_DONE, Signal, State, emit,
     },
-    node::{self, HandlerId, NodePtr, ProcessingCtx, PtrHandler},
+    node::{self, Activation, NodePtr, ProcessingCtx, PtrHandler},
     runtime::{
         EventExecutionContext,
         event::{EventSink, SimLifecycle},
@@ -115,35 +115,10 @@ pub struct HandlerActivationEvent {
     pub activation_fn: Box<dyn FnOnce(ProcessingCtx) + Send>,
 }
 
-/// An general activation event
-#[derive(Debug, Clone)]
-pub struct Activation {
-    /// A ptr to the currently active
-    pub handler: PtrHandler,
-    /// The activation source
-    pub initiator: HandlerId,
-    /// The calling signature
-    pub call_signature: HandlerId,
-    /// The activation type
-    #[allow(unused)]
-    pub typ: ActivationType,
-}
-
-/// The activation type
-#[derive(Debug, Clone, Copy)]
-pub enum ActivationType {
-    /// Dispatched froom another handler
-    Dispatch,
-    /// Direct inlined-called from another handler
-    DirectCall,
-    /// Some lifecycle event
-    Lifecycle,
-}
-
 impl HandlerActivationEvent {
     fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
         node::activate();
-        self.activation.execute(self.activation_fn).unwrap();
+        self.activation.process(self.activation_fn).unwrap();
         node::deactivate().finish_non_exclusive(rt)
     }
 }

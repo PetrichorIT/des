@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// A pointer that refers to a node specically
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct NodePtr {
     shared: *mut Shared,
 }

@@ -23,8 +23,7 @@ use fxhash::FxHashMap;
 
 use crate::{
     message::Body,
-    node::{Handler, NodePtr, ProcessingCtx, Ptr, PtrDyn, current, schedule_event},
-    runtime::{Activation, ActivationType, HandlerActivationEvent, NetEvents},
+    node::{ActivationMetadata, Handler, NodePtr, ProcessingCtx, Ptr, PtrDyn, current},
     time::SimTime,
 };
 
@@ -43,7 +42,7 @@ pub struct Signal {
 }
 
 /// A callback trait or nodes, interested in receiving signals
-pub trait SignalCallback: Handler {
+pub trait SignalCallback: Handler + Send {
     /// A callback that is called for every signal the handler is subscribed to
     fn on_signal(&self, ctx: ProcessingCtx, signal: Signal) {
         let _ = (ctx, signal);
@@ -174,24 +173,31 @@ impl Ptr<SignalTx> {
             let signal = signal.clone();
             let sub = subscriber.clone();
 
-            schedule_event(
-                NetEvents::HandlerActivationEvent(HandlerActivationEvent {
-                    activation: Activation {
-                        handler: sub.downcast::<dyn Handler>(|v| v),
-                        initiator: me
-                            .active_ctx()
-                            .map_or_default(|ctx| ctx.call_signature().clone()),
-                        call_signature: sub
-                            .container_header()
-                            .registration()
-                            .cloned()
-                            .unwrap_or_default(),
-                        typ: ActivationType::Dispatch,
-                    },
-                    activation_fn: Box::new(move |ctx| sub.on_signal(ctx, signal)),
-                }),
+            sub.schedule_activation_at(
+                ActivationMetadata::default(),
+                |v| v,
+                move |ptr, ctx| ptr.on_signal(ctx, signal),
                 at,
             );
+
+            // schedule_event(
+            //     NetEvents::HandlerActivationEvent(HandlerActivationEvent {
+            //         activation: Activation {
+            //             handler: sub.downcast::<dyn Handler>(|v| v),
+            //             initiator: me
+            //                 .active_ctx()
+            //                 .map_or_default(|ctx| ctx.call_signature().clone()),
+            //             call_signature: sub
+            //                 .container_header()
+            //                 .registration()
+            //                 .cloned()
+            //                 .unwrap_or_default(),
+            //             typ: ActivationType::Dispatch,
+            //         },
+            //         activation_fn: Box::new(move |ctx| sub.on_signal(ctx, signal)),
+            //     }),
+            //     at,
+            // );
         }
     }
 }

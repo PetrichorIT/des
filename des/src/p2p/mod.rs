@@ -291,8 +291,22 @@ impl ProcessingCtx {
     ///
     /// TODO: Return Error if is not gate
     pub fn send_using(&self, gate: &'static str, msg: Message) -> Result<(), SendError> {
-        self.with_harness(gate.into(), |ctx, handler| {
-            handler.typed::<PointToPointDevice>().unwrap().send_start(
+        let Some(handler) = self.get_handler(gate) else {
+            return Err(SendError {
+                msg,
+                reason: "no such handler".into(),
+            });
+        };
+
+        let Some(gate) = handler.typed::<PointToPointDevice>() else {
+            return Err(SendError {
+                msg,
+                reason: "handler is not a PointToPointDevice".into(),
+            });
+        };
+
+        gate.execute(|gate, ctx| {
+            gate.send_start(
                 ctx.src(),
                 &ctx.timers::<PointToPointDevice>(),
                 &ctx,
