@@ -3,7 +3,7 @@ use std::{borrow::Cow, fmt::Debug};
 use crate::{
     Error,
     message::{Message, MessageBody},
-    node::{ProcessingCtx, Ptr, current},
+    node::{ProcessingCtx, Ptr, try_current},
 };
 
 /// A handler that can receive messages from internal and external sources
@@ -43,8 +43,11 @@ pub trait Handler: Send + 'static {
     where
         Self: Sized,
     {
-        current()
-            .get_ptr_for(self)
+        try_current()
+            .and_then(|c| c.get_ptr_for(self))
+            // SAFETY:
+            // TODO: this is not safe it might segfault. However if not node-ptr can be found, it might be ok
+            .or_else(|| unsafe { Ptr::infer(self) })
             .expect(PANIC_CANNOT_GET_SELF_PTR)
     }
 }

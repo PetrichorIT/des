@@ -40,6 +40,8 @@ pub enum ActivationType {
     DirectCall,
     /// Some lifecycle event
     Lifecycle,
+    /// Remote
+    Remote,
 }
 
 impl Activation {

@@ -8,7 +8,7 @@ use crate::{
     module::{Prop, PropType, Props, RawProp, UnwindBehaviour},
     node::{
         ProcessingCtx, PtrHandler,
-        mem::{Ptr, container::Container, shared::Shared},
+        mem::{Ptr, shared::Shared},
     },
     runtime::Globals,
 };
@@ -191,9 +191,6 @@ impl NodePtr {
             .get_objects()
             .into_iter()
             .find(|ptr| ptr::from_ref::<T>(ptr) == ptr::from_ref(self_ptr))
-            // SAFETY:
-            // TODO: this is not safe it might segfault. However if not node-ptr can be found, it might be ok
-            .or_else(|| unsafe { Container::<T>::infer_from_value(self_ptr).map(Ptr::from_raw) })
     }
 
     /// Retrieves **all** objects of type `T` attached to this node.

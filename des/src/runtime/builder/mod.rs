@@ -2,7 +2,7 @@
 use std::time::Duration;
 use std::{fmt, fs, io, ops::Deref, path::Path, sync::Arc};
 
-use rand::{RngCore, SeedableRng};
+use rand::{RngCore, SeedableRng, rngs::StdRng};
 use serde_norway::{Value, from_str};
 
 use crate::{
@@ -124,6 +124,12 @@ impl<A> SimBuilder<A> {
     /// all `max_itr` and `max_time` options.
     pub fn limit(mut self, limit: RuntimeLimit) -> Self {
         self.limit.add(limit);
+        self
+    }
+
+    /// Activates a pre-simulation RNG
+    pub fn activate_rng(mut self) -> Self {
+        set_rng(Box::new(StdRng::seed_from_u64(self.rng.next_u64())));
         self
     }
 

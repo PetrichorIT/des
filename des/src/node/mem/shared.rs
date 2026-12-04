@@ -423,8 +423,16 @@ impl ProcessingCtx {
     /// # Panics
     ///
     /// This function panics if no handler can be found under the registration
-    pub fn send_to(&self, msg: Message, handler: &str) {
-        let handler = self.get_handler(handler).expect(PANIC_NO_SUCH_HANDLER);
+    pub fn dispatch_message(&self, handler_id: &str, msg: Message) {
+        let handler = self.get_handler(handler_id).expect(PANIC_NO_SUCH_HANDLER);
+        schedule_message(msg, SimTime::now(), handler);
+    }
+
+    /// Only tries to dispatch the message, if no handler exist, does nothing
+    pub fn try_dispatch_message(&self, handler_id: &str, msg: Message) {
+        let Some(handler) = self.get_handler(handler_id) else {
+            return;
+        };
         schedule_message(msg, SimTime::now(), handler);
     }
 }

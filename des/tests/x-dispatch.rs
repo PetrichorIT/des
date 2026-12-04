@@ -192,7 +192,7 @@ struct FindSelfPtrViaShared(usize);
 
 impl Handler for FindSelfPtrViaShared {
     fn at_sim_start(&mut self, ctx: des::prelude::ProcessingCtx) {
-        ctx.send_to(Message::default(), "");
+        ctx.dispatch_message("", Message::default());
     }
 
     fn receive(&self, _: des::prelude::ProcessingCtx, _: Message) -> Result<(), des::Error> {
@@ -218,7 +218,7 @@ fn self_ptr_if_node_active() {
 struct FindSelfPtrOtherActiveInitiator;
 impl Handler for FindSelfPtrOtherActiveInitiator {
     fn at_sim_start(&mut self, ctx: des::prelude::ProcessingCtx) {
-        ctx.send_to(Message::default(), "init");
+        ctx.dispatch_message("init", Message::default());
     }
 
     fn receive(&self, ctx: des::prelude::ProcessingCtx, _: Message) -> Result<(), des::Error> {

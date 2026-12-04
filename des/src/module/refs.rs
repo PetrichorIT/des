@@ -105,6 +105,7 @@ impl ModuleRef {
     /// Panics if either the module is not of type T,
     /// or the module is already borrowed mutably.
     #[must_use]
+    #[track_caller]
     pub fn as_ref<T: Any>(&self) -> RwLockReadGuard<'_, T> {
         self.try_as_ref::<T>()
             .expect("Failed to cast ModuleRef to readonly reference to type T")

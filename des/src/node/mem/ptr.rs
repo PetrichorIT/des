@@ -32,6 +32,10 @@ impl<T: 'static> Ptr<T> {
         Self { container }
     }
 
+    pub(crate) unsafe fn infer(self_ptr: &T) -> Option<Ptr<T>> {
+        unsafe { Container::<T>::infer_from_value(self_ptr).map(Ptr::from_raw) }
+    }
+
     /// Indicates whether a pair of `Ptr` point to the same instance of `T`.
     #[must_use]
     pub fn ptr_eq(lhs: &Self, rhs: &Self) -> bool {

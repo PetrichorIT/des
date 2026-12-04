@@ -196,7 +196,7 @@ impl PointToPointDevice {
     ) -> Result<(), SendError> {
         let mut conn = self.conn.borrow_mut();
         let Some(conn) = conn.as_mut() else {
-            ctx.send_to(msg, caller.as_ref());
+            ctx.dispatch_message(caller.as_ref(), msg);
             return Ok(());
         };
 
@@ -252,7 +252,7 @@ impl PointToPointDevice {
 
     fn on_receive(&self, ctx: &ProcessingCtx, msg: Message) {
         let dispatch = self.dispatch.borrow();
-        ctx.send_to(msg, dispatch.as_ref());
+        ctx.dispatch_message(dispatch.as_ref(), msg);
     }
 }
 
