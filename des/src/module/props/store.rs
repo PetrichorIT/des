@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{fmt::Debug, sync::Arc};
 
 use fxhash::FxHashMap;
 use serde_norway::Value;
@@ -8,7 +8,7 @@ use crate::{Error, sync::Mutex};
 use super::{Prop, PropType, RawProp};
 
 /// The properties associated with a component.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Props {
     mapping: FxHashMap<String, Arc<Mutex<Entry>>>,
 }
@@ -108,6 +108,12 @@ impl Props {
     /// Returns an error if the typing of the property fails.
     pub(crate) fn get<T: PropType>(&mut self, key: &str) -> Result<Prop<T, false>, Error> {
         self.get_raw(key).typed::<T>()
+    }
+}
+
+impl Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry").finish_non_exhaustive()
     }
 }
 

@@ -7,6 +7,7 @@ use crate::{
         ModuleContext, ModuleRef, SIGNAL_MODULE_PANICED, SIGNAL_SIM_START_DONE, Signal, State, emit,
     },
     node::{self, Activation, NodePtr, ProcessingCtx, PtrHandler},
+    nodee::{self, Node, ObjUID},
     runtime::{
         EventExecutionContext,
         event::{EventSink, SimLifecycle},
@@ -47,6 +48,8 @@ pub enum NetEvents {
     HandlerMessageReceiveEvent(HandlerMessageReceiveEvent),
     /// New handler activation API
     HandlerActivationEvent(HandlerActivationEvent),
+    /// New handler activation API
+    HandlerActivationEventNew(HandlerActivationEventNew),
     /// New node activation API
     NodeLifecycleEvent(NodeLifecycleEvent),
     #[cfg(feature = "async")]
@@ -64,6 +67,7 @@ impl NetEvents {
         match self {
             Self::HandlerMessageReceiveEvent(event) => event.handle(rt),
             Self::HandlerActivationEvent(event) => event.handle(rt),
+            Self::HandlerActivationEventNew(event) => event.handle(rt),
             Self::NodeLifecycleEvent(event) => event.handle(rt),
             //
             Self::MessageExitingConnection(event) => event.handle(rt),
@@ -127,6 +131,40 @@ impl Debug for HandlerActivationEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HandlerActivationEvent")
             .field("activation", &self.activation)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A generic handler activation event. This can be used as a framework building block.
+///
+/// The provided activation is executed in the normal event execution context for
+/// the handler `handler`. If additional Payload is required, store in the closure
+/// with a `move`.
+pub struct HandlerActivationEventNew {
+    /// The handler that will be used to create the inital activation, where the closure is
+    /// evaluated. Note that this event will not call any `Handler` specific APIs but leaf the
+    /// activation to the closure
+    pub handler: ObjUID,
+    /// The shared aggregate
+    pub node: Arc<Node>,
+    /// The activation that performs the event actions. The closure is provided
+    /// with a CTX to judge the execution enviroment.
+    pub activation_fn: Box<dyn FnOnce() + Send>,
+}
+
+impl HandlerActivationEventNew {
+    fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
+        nodee::activate();
+        self.node
+            .handle_activation(self.handler, self.activation_fn);
+        nodee::deactivate().finish_non_exclusive(rt)
+    }
+}
+
+impl Debug for HandlerActivationEventNew {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HandlerActivationEventNew")
+            .field("activation", &self.handler)
             .finish_non_exhaustive()
     }
 }

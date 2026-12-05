@@ -54,7 +54,6 @@ mod node;
 mod ptr;
 mod shared;
 mod tree;
-mod weak;
 
 #[cfg(test)]
 mod tests;
