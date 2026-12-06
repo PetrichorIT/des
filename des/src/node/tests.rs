@@ -1,88 +1,92 @@
-use super::Ptr;
+use super::*;
+use std::sync::Arc;
 
-#[test]
-fn aggregation_1_and_1() {
-    let a = Ptr::new("ABC".to_string());
-    let b = Ptr::new(123);
-
-    a.attach(&b);
-    assert!(Ptr::same_node(&a, &b));
+trait NetDevice: Send + Sync {
+    fn mtu(&self) -> u16;
 }
-
-#[test]
-fn aggregation_group() {
-    let a = Ptr::new("ABC".to_string());
-    let b = Ptr::new(123);
-    let c = Ptr::new(true);
-
-    a.attach(&b);
-    a.attach(&c); // (2) + (1)
-    assert!(Ptr::same_node(&a, &b));
-    assert!(Ptr::same_node(&a, &c));
-    assert!(Ptr::same_node(&c, &b));
-
-    let a = Ptr::new("ABC".to_string());
-    let b = Ptr::new(123);
-    let c = Ptr::new(true);
-
-    a.attach(&b);
-    c.attach(&a); // (1) + (2)
-    assert!(Ptr::same_node(&a, &b));
-    assert!(Ptr::same_node(&a, &c));
-    assert!(Ptr::same_node(&c, &b));
+struct Ethernet {
+    mtu: u16,
 }
-
-struct DropLoud<const C: char>;
-impl<const C: char> Drop for DropLoud<C> {
-    fn drop(&mut self) {
-        println!("dropping {}", C);
+impl NetDevice for Obj<Ethernet> {
+    fn mtu(&self) -> u16 {
+        self.this().mtu
     }
 }
 
-#[test]
-fn aggregation_drop_together() {
-    let a = Ptr::new(DropLoud::<'a'>);
-    let b = Ptr::new(DropLoud::<'b'>);
-    let c = Ptr::new(DropLoud::<'c'>);
+impl Object for Ethernet {
+    fn views(r: &mut Registrar<Self>) {
+        r.view::<dyn NetDevice>(|c| c);
+    }
+}
 
-    a.attach(&b);
-    c.attach(&a); // (1) + (2)
+impl Query for dyn NetDevice {
+    type View = Self;
+}
 
-    println!("1.");
-    drop(c);
-    println!("2.");
-    drop(a);
-    println!("3.");
-    drop(b);
+fn eth(mtu: u16) -> Ethernet {
+    Ethernet { mtu }
 }
 
 #[test]
-fn unsymmertric() {
-    let a = Ptr::new(DropLoud::<'a'>);
-    let b = Ptr::new(DropLoud::<'b'>);
-    let b2 = b.clone();
+fn main() {
+    let (a, b) = (Arc::<Node>::default(), Arc::<Node>::default());
+    let x = a.add(eth(1500));
+    let y = b.add(eth(9000));
+    a.merge(&b);
+    a.merge(&b); // no-op
+    b.merge(&a); // no-op
 
-    // dbg!(a.fmt());
+    assert!(a.same(&b));
+    assert_eq!(x.node().get_all::<dyn NetDevice>().len(), 2);
+    assert_eq!(y.node().get_all::<dyn NetDevice>().len(), 2);
+    assert_eq!(y.cast::<dyn NetDevice>().unwrap().mtu(), 9000);
 
-    a.attach(&b);
+    // adding through a merged-away handle lands in the survivor
+    b.add(eth(576));
+    assert_eq!(a.get_all::<Ethernet>().len(), 3);
 
-    // dbg!(a.fmt());
+    // only a Ptr from the absorbed side remains: everything stays alive
+    let (wa, wb) = (Arc::downgrade(&a), Arc::downgrade(&b));
+    drop((a, b, x));
+    assert_eq!(y.this().mtu, 9000);
+    assert_eq!(y.node().get_all::<Ethernet>().len(), 3);
+    drop(y);
+    assert!(wa.upgrade().is_none() && wb.upgrade().is_none()); // no leak
 
-    println!("1.");
-    drop(b2);
-    println!("2.");
-    drop(a);
-    println!("3.");
-    drop(b);
-}
+    // only a Ptr from the surviving side remains: absorbed shell may go
+    let (a, b) = (Arc::<Node>::default(), Arc::<Node>::default());
+    let x = a.add(eth(1));
+    let y = b.add(eth(2));
+    a.merge(&b);
+    let y_ref = x.node().get_all::<Ethernet>()[1].clone();
+    drop((a, b, y));
+    assert_eq!(y_ref.this().mtu, 2);
 
-#[test]
-fn get_object() {
-    let a = Ptr::new("ABC".to_string());
-    let b = Ptr::new(123);
-
-    a.attach(&b);
-
-    let a2 = b.get_object::<String>().expect("could not be retrieved");
-    assert!(Ptr::ptr_eq(&a2, &a));
+    // concurrent merges, adds and lookups
+    // for _ in 0..500 {
+    //     let aggs: Vec<Arc<Node>> = (0..4).map(|_| Default::default()).collect();
+    //     let ptrs: Vec<_> = aggs.iter().map(|a| a.add(eth(100))).collect();
+    //     std::thread::scope(|s| {
+    //         s.spawn(|| {
+    //             aggs[0].merge(&aggs[1]);
+    //             aggs[2].merge(&aggs[0]);
+    //         });
+    //         s.spawn(|| {
+    //             aggs[3].merge(&aggs[2]);
+    //             aggs[1].merge(&aggs[3]);
+    //         });
+    //         s.spawn(|| {
+    //             aggs[1].add(eth(200));
+    //         });
+    //         s.spawn(|| {
+    //             for p in &ptrs {
+    //                 assert!(p.this().is_some());
+    //             }
+    //         });
+    //     });
+    //     for p in &ptrs {
+    //         assert_eq!(p.node().get_all::<Ethernet>().len(), 5);
+    //     }
+    // }
+    println!("ok");
 }

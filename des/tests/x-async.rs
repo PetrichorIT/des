@@ -10,7 +10,8 @@ use std::{
 use des::{
     Error, Sim,
     message::Message,
-    node::{Handler, ProcessingCtx, current},
+    node::{Object, PtrObj, current},
+    p2p::PointToPointDevice,
     runtime::handlers::AsyncHandler,
     time::{self, MissedTickBehavior, SimTime},
 };
@@ -30,11 +31,11 @@ fn quasai_sync_non_blocking() {
     let mut sim = Sim::new(());
     let root = sim
         .xnode("root")
-        .attach("", QuasaiSyncModule::default().into())
+        .attach(QuasaiSyncModule::default().into())
         .finish();
     let other = sim
         .xnode("other")
-        .attach("", QuasaiSyncModule::default().into())
+        .attach(QuasaiSyncModule::default().into())
         .finish();
 
     let mut rt = sim.seeded(123).build();
@@ -60,12 +61,11 @@ struct QuasaiSyncModule {
     counter: AtomicUsize,
 }
 
-impl Handler for QuasaiSyncModule {
-    fn receive(&self, _: des::prelude::ProcessingCtx, msg: Message) -> Result<(), des::Error> {
+impl Object for QuasaiSyncModule {
+    fn receive_from(&self, msg: Message, from: PtrObj<PointToPointDevice>) {
         println!("[{}] Received msg: {}", current().path(), msg.header.id);
         self.counter
             .fetch_add(msg.header.id as usize, Ordering::SeqCst);
-        Ok(())
     }
 }
 
@@ -114,8 +114,8 @@ struct WorkerTaskNode {
     cnt: Arc<AtomicUsize>,
 }
 
-impl Handler for WorkerTaskNode {
-    fn at_sim_start(&mut self, _: des::prelude::ProcessingCtx) {
+impl Object for WorkerTaskNode {
+    fn at_sim_start(&self) {
         let mut rx = self.rx.borrow_mut().take().unwrap();
         let cnt = self.cnt.clone();
         tokio::spawn(async move {
@@ -125,9 +125,8 @@ impl Handler for WorkerTaskNode {
         });
     }
 
-    fn receive(&self, _: des::prelude::ProcessingCtx, msg: Message) -> Result<(), des::Error> {
+    fn receive_from(&self, msg: Message, gate: PtrObj<PointToPointDevice>) {
         self.tx.try_send(msg).unwrap();
-        Ok(())
     }
 }
 

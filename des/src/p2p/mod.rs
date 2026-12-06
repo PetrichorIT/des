@@ -3,13 +3,10 @@ use crate::{
     ObjectPath,
     channel::SendError,
     message::{Message, MessageBody},
-    node::{
-        Handler, HandlerId, NodePtr, ProcessingCtx, Ptr, schedule_message,
-        timer::{TimerCallback, Timers},
-    },
+    node::{Node, Obj, Object, Ptr, PtrObj},
     time::SimTime,
 };
-use std::{cell::RefCell, collections::VecDeque, fmt::Debug, time::Duration};
+use std::{cell::RefCell, collections::VecDeque, fmt::Debug, sync::Arc, time::Duration};
 
 mod api;
 mod helper;
@@ -20,7 +17,7 @@ pub use self::helper::*;
 /// A P2P network adapter
 pub struct PointToPointDevice {
     key: String,
-    dispatch: RefCell<HandlerId>,
+    dispatch: RefCell<Option<Ptr<dyn Object>>>,
     conn: RefCell<Option<Connection>>,
 }
 
@@ -28,7 +25,7 @@ pub struct PointToPointDevice {
 struct Connection {
     metrics: PointToPointChannelMetrics,
     busy_till: Option<SimTime>,
-    remote: Ptr<PointToPointDevice>,
+    remote: PtrObj<PointToPointDevice>,
     queue: VecDeque<Message>,
     queue_fill_state: usize,
 }
@@ -47,40 +44,39 @@ pub struct PointToPointChannelMetrics {
     pub interfame_gap: Duration,
 }
 
-impl NodePtr {
+impl Node {
     /// Returns a unstructured list of all gates from the current module.
     #[must_use]
-    pub fn gates(&self) -> Vec<Ptr<PointToPointDevice>> {
-        self.get_objects::<PointToPointDevice>()
+    pub fn gates(self: &Arc<Self>) -> Vec<PtrObj<PointToPointDevice>> {
+        self.get_all::<PointToPointDevice>()
     }
 
     /// Creates or retrieves a PTR gate
     #[must_use]
-    pub fn gate(&self, key: &str) -> Option<Ptr<PointToPointDevice>> {
-        self.gates()
-            .into_iter()
-            .find(|p| p.container().registration().is_some_and(|v| v == key))
+    pub fn gate(self: &Arc<Self>, key: &str) -> Option<PtrObj<PointToPointDevice>> {
+        self.gates().into_iter().find(|p| p.key == key)
     }
 
     /// Creates or retrieves a PTR gate
     #[allow(clippy::must_use_candidate)]
-    pub fn create_gate(&self, key: &str) -> Ptr<PointToPointDevice> {
-        let gate = Ptr::create_gate(key.to_owned());
-        self.attach(&gate);
-        gate.register_as_handler(key.into());
+    pub fn create_gate(self: &Arc<Self>, key: &str) -> PtrObj<PointToPointDevice> {
+        let gate = self.add(PointToPointDevice::create_gate(key.to_owned()));
+        // gate.register_as_handler(key.into());
         gate
     }
 }
 
-impl Ptr<PointToPointDevice> {
+impl PointToPointDevice {
     fn create_gate(key: String) -> Self {
-        Ptr::new(PointToPointDevice {
+        PointToPointDevice {
             key,
             conn: RefCell::new(None),
-            dispatch: RefCell::new(HandlerId::NULL),
-        })
+            dispatch: RefCell::new(None),
+        }
     }
+}
 
+impl PtrObj<PointToPointDevice> {
     /// The fully quialified path of the gate
     #[must_use]
     pub fn path(&self) -> ObjectPath {
@@ -164,14 +160,18 @@ impl Ptr<PointToPointDevice> {
     /// Connects two devices
     #[must_use]
     pub fn pair(
-        local_handler: HandlerId,
-        remote_handler: HandlerId,
+        local_handler: Ptr<dyn Object>,
+        remote_handler: Ptr<dyn Object>,
         metrics: PointToPointChannelMetrics,
     ) -> (Self, Self) {
-        let lhs = Ptr::create_gate("gate/local".to_owned());
-        *lhs.dispatch.borrow_mut() = local_handler;
-        let rhs = Ptr::create_gate("gate/local".to_owned());
-        *rhs.dispatch.borrow_mut() = remote_handler;
+        let l = Node::create();
+        let r = Node::create();
+
+        let lhs = l.add(PointToPointDevice::create_gate("gate/local".to_owned()));
+        let rhs = r.add(PointToPointDevice::create_gate("gate/local".to_owned()));
+
+        *lhs.dispatch.borrow_mut() = Some(local_handler);
+        *rhs.dispatch.borrow_mut() = Some(remote_handler);
         lhs.connect_with(&rhs, metrics);
         (lhs, rhs)
     }
@@ -180,24 +180,20 @@ impl Ptr<PointToPointDevice> {
 // TODO:
 // bundle queue and limit in one data-structure
 
-impl PointToPointDevice {
+impl Obj<PointToPointDevice> {
     /// Returns the peered network device
-    pub fn peer(&self) -> Option<Ptr<PointToPointDevice>> {
+    pub fn peer(&self) -> Option<PtrObj<PointToPointDevice>> {
         self.conn.borrow().as_ref().map(|v| v.remote.clone())
     }
 
-    fn send_start(
-        &self,
-        caller: &HandlerId,
-        timers: &Timers,
-        ctx: &ProcessingCtx,
-        msg: Message,
-        now: SimTime,
-    ) -> Result<(), SendError> {
+    // Only intended for direct calls, so error reporting via return type
+    fn send_start(&self, msg: Message, now: SimTime) -> Result<(), SendError> {
         let mut conn = self.conn.borrow_mut();
         let Some(conn) = conn.as_mut() else {
-            ctx.dispatch_message(caller.as_ref(), msg);
-            return Ok(());
+            return Err(SendError {
+                msg,
+                reason: "not connected".into(),
+            });
         };
 
         if let Some(busy_till) = conn.busy_till
@@ -217,7 +213,8 @@ impl PointToPointDevice {
 
             tracing::debug!(target: "gate/p2p", scheduled=conn.queue.is_empty(), "queue packet");
             if conn.queue.is_empty() {
-                timers.schedule(Message::default(), busy_till);
+                self.this()
+                    .schedule_activation_at(|this| this.on_send_wakeup(), busy_till);
             }
             conn.queue_fill_state += msg.byte_len();
             conn.queue.push_back(msg);
@@ -233,7 +230,7 @@ impl PointToPointDevice {
         Ok(())
     }
 
-    fn on_send_wakeup(&self, timers: &Timers) {
+    fn on_send_wakeup(&self) {
         let mut conn = self.conn.borrow_mut();
         let Some(conn) = conn.as_mut() else {
             todo!("dispatch self");
@@ -246,13 +243,18 @@ impl PointToPointDevice {
         conn.transmit(pkt, SimTime::now());
 
         if !conn.queue.is_empty() {
-            timers.schedule(Message::default(), conn.busy_till.unwrap());
+            self.this()
+                .schedule_activation_at(|this| this.on_send_wakeup(), conn.busy_till.unwrap());
         }
     }
 
-    fn on_receive(&self, ctx: &ProcessingCtx, msg: Message) {
-        let dispatch = self.dispatch.borrow();
-        ctx.dispatch_message(dispatch.as_ref(), msg);
+    fn on_receive(&self, msg: Message) {
+        let this = self.this();
+        self.dispatch
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .execute(move |v| v.receive_from(msg, this))
     }
 }
 
@@ -267,10 +269,9 @@ impl Connection {
 
         tracing::debug!(target: "gate/p2p", "send packet");
 
-        schedule_message(
-            msg,
+        self.remote.schedule_activation_at(
+            move |v| v.on_receive(msg),
             now + transmission_delay + propagation_delay,
-            self.remote.as_handler(),
         );
 
         if self.metrics.interfame_gap + Duration::from_secs_f64(transmission_delay) > Duration::ZERO
@@ -280,7 +281,7 @@ impl Connection {
     }
 }
 
-impl ProcessingCtx {
+impl Node {
     /// Sends a packet using a p2p link
     ///
     /// # Errors
@@ -290,30 +291,15 @@ impl ProcessingCtx {
     /// # Panics
     ///
     /// TODO: Return Error if is not gate
-    pub fn send_using(&self, gate: &'static str, msg: Message) -> Result<(), SendError> {
-        let Some(handler) = self.get_handler(gate) else {
+    pub fn send_using(self: &Arc<Self>, gate: &'static str, msg: Message) -> Result<(), SendError> {
+        let Some(handler) = self.gate(gate) else {
             return Err(SendError {
                 msg,
                 reason: "no such handler".into(),
             });
         };
 
-        let Some(gate) = handler.typed::<PointToPointDevice>() else {
-            return Err(SendError {
-                msg,
-                reason: "handler is not a PointToPointDevice".into(),
-            });
-        };
-
-        gate.execute(|gate, ctx| {
-            gate.send_start(
-                ctx.src(),
-                &ctx.timers::<PointToPointDevice>(),
-                &ctx,
-                msg,
-                SimTime::now(),
-            )
-        })
+        handler.execute(|gate| gate.send_start(msg, SimTime::now()))
     }
 }
 
@@ -325,35 +311,16 @@ impl Debug for PointToPointDevice {
     }
 }
 
-impl Handler for PointToPointDevice {
-    fn receive(&self, ctx: ProcessingCtx, msg: Message) -> Result<(), crate::Error> {
-        match ctx.src().as_ref() {
-            "" => self.on_receive(&ctx, msg),
-            _ => self
-                .send_start(
-                    ctx.call_signature(),
-                    &ctx.timers::<Self>(),
-                    &ctx,
-                    msg,
-                    SimTime::now(),
-                )
-                .unwrap(),
-        }
-        Ok(())
-    }
-}
+impl Object for PointToPointDevice {}
 
-impl TimerCallback for PointToPointDevice {
-    fn on_timeout(&self, ctx: ProcessingCtx, _: Message) {
-        self.on_send_wakeup(&ctx.timers::<Self>());
-    }
-}
+unsafe impl Send for PointToPointDevice {}
+unsafe impl Sync for PointToPointDevice {}
 
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::{Error, Sim};
+    use crate::{Sim, node::current};
 
     use super::*;
     use serial_test::serial;
@@ -391,19 +358,19 @@ mod tests {
     }
 
     struct SendOnce;
-    impl Handler for SendOnce {
-        fn at_sim_start(&mut self, _: ProcessingCtx) {
+    impl Object for SendOnce {
+        fn at_sim_start(&self) {
             let _ = send(Message::default(), "gate");
         }
     }
 
     #[derive(Debug, Default)]
     struct ReceiveAndCount(AtomicUsize);
-    impl Handler for ReceiveAndCount {
-        fn receive(&self, _: ProcessingCtx, _: Message) -> Result<(), Error> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
+    impl Object for ReceiveAndCount {
+        // fn receive(&self, _: ProcessingCtx, _: Message) -> Result<(), Error> {
+        //     self.0.fetch_add(1, Ordering::SeqCst);
+        //     Ok(())
+        // }
     }
 
     #[test]
@@ -412,8 +379,8 @@ mod tests {
         let mut sim = Sim::new(());
         let alice = sim
             .xnode("alice")
-            .attach("sender", SendOnce.into())
-            .attach("", ReceiveAndCount::default().into())
+            .attach(SendOnce)
+            .attach(ReceiveAndCount::default())
             .finish();
 
         alice.create_gate("gate");
@@ -426,7 +393,7 @@ mod tests {
         assert_eq!(
             0,
             alice
-                .get_object::<ReceiveAndCount>()
+                .get_unique::<ReceiveAndCount>()
                 .unwrap()
                 .0
                 .load(Ordering::SeqCst)
@@ -437,15 +404,15 @@ mod tests {
 
     #[derive(Debug, Default)]
     struct SendOnceReceiveCount(AtomicUsize);
-    impl Handler for SendOnceReceiveCount {
-        fn at_sim_start(&mut self, _: ProcessingCtx) {
+    impl Object for SendOnceReceiveCount {
+        fn at_sim_start(&self) {
             let _ = send(Message::default(), "gate");
         }
 
-        fn receive(&self, _: ProcessingCtx, _: Message) -> Result<(), Error> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
+        // fn receive(&self, _: ProcessingCtx, _: Message) -> Result<(), Error> {
+        //     self.0.fetch_add(1, Ordering::SeqCst);
+        //     Ok(())
+        // }
     }
 
     #[test]
@@ -461,12 +428,18 @@ mod tests {
 
         let mut sim = Sim::new(()).max_itr(100);
 
-        let a = sim.xnode("a").attach("appl", Ptr::new(EchoViaGate));
-        let b = sim.xnode("b").attach("appl", Ptr::new(EchoViaGate));
+        let a = sim.xnode("a").attach(EchoViaGate);
+        let b = sim.xnode("b").attach(EchoViaGate);
 
-        let (ga, gb) = Ptr::<PointToPointDevice>::pair(
-            "appl".into(),
-            "appl".into(),
+        let (ga, gb) = PtrObj::<PointToPointDevice>::pair(
+            a.get_unique::<EchoViaGate>()
+                .unwrap()
+                .cast::<dyn Object>()
+                .unwrap(),
+            a.get_unique::<EchoViaGate>()
+                .unwrap()
+                .cast::<dyn Object>()
+                .unwrap(),
             PointToPointChannelMetrics {
                 datarate: Some(4_000_000),
                 latency: Duration::from_millis(10),
@@ -475,24 +448,24 @@ mod tests {
             },
         );
 
-        a.attach("gate/lan", ga);
-        b.attach("gate/lan", gb);
+        a.attach_ptr(&ga);
+        b.attach_ptr(&gb);
 
         let _ = sim.build().run().assert_no_err().into_result();
     }
 
     struct EchoViaGate;
-    impl Handler for EchoViaGate {
-        fn at_sim_start(&mut self, ctx: ProcessingCtx) {
-            if ctx.node().path() == "a" {
+    impl Object for EchoViaGate {
+        fn at_sim_start(&self) {
+            if current().path() == "a" {
                 println!("disptach");
-                let _ = ctx.send_using("gate/lan", Message::default());
+                let _ = current().send_using("gate/lan", Message::default());
             }
         }
-        fn receive(&self, ctx: ProcessingCtx, msg: Message) -> Result<(), Error> {
+
+        fn receive_from(&self, msg: Message, _gate: PtrObj<PointToPointDevice>) {
             println!("received");
-            let _ = ctx.send_using("gate/lan", msg);
-            Ok(())
+            let _ = current().send_using("gate/lan", msg);
         }
     }
 }

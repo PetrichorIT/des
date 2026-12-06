@@ -1,7 +1,7 @@
 use crate::{
     channel::SendError,
     message::Message,
-    node::{ctx, current},
+    node::current,
     time::{Duration, SimTime},
 };
 
@@ -56,14 +56,7 @@ pub fn send_at(msg: impl Into<Message>, gate: &str, send_time: SimTime) -> Resul
 
     // (2) Send message using corresponding exec
     if let Some(gate) = gate {
-        let ctx = ctx();
-        gate.send_start(
-            ctx.call_signature(),
-            &ctx.timers_for(&gate),
-            &ctx,
-            msg,
-            send_time,
-        )
+        gate.send_start(msg, send_time)
     } else {
         #[cfg(feature = "log-internal")]
         tracing::error!("Error: Could not find gate in current node");

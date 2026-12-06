@@ -1,14 +1,15 @@
-use std::error::Error as StdError;
-use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::{
+    error::Error as StdError,
+    sync::{Arc, LazyLock},
+};
 
-use crate::Error;
-use crate::node::{Activation, Handler};
-use crate::runtime::HandlerActivationEvent;
+use tokio::task::JoinHandle;
+
 use crate::{
-    message::Message,
-    node::{NodePtr, ProcessingCtx, PtrHandler},
-    runtime::{EventExecutionContext, Globals, HandlerMessageReceiveEvent, NetEvents},
+    Error, ObjectPath,
+    module::{Prop, PropType, Props, RawProp, UnwindBehaviour},
+    node::{Node, Object, Ptr},
+    runtime::{EventExecutionContext, Globals, HandlerActivationEvent, NetEvents},
     time::SimTime,
 };
 
@@ -20,7 +21,7 @@ pub(crate) fn activate() {
 }
 
 pub(crate) fn deactivate() -> EventExecutionContext {
-    assert!(NodePtr::current().is_none());
+    assert!(Node::try_current().is_none());
     EXEC_CTX.clone()
 }
 
@@ -52,12 +53,9 @@ pub(crate) fn exec() -> EventExecutionContext {
 /// This function will panic if not called within a modules context.
 #[must_use]
 #[track_caller]
-pub fn current() -> NodePtr {
-    try_current().expect(ERR_NO_CURRENT_NODE)
+pub fn current() -> Arc<Node> {
+    Node::current()
 }
-
-const ERR_NO_CURRENT_NODE: &str =
-    "cannot retrieve current node context, no node currently in scope";
 
 /// Retuns a handle to the context of the current node if some exists.
 /// Returns `None` if not.
@@ -65,55 +63,8 @@ const ERR_NO_CURRENT_NODE: &str =
 /// See [`current`].
 #[must_use]
 #[track_caller]
-pub fn try_current() -> Option<NodePtr> {
-    NodePtr::current()
-}
-
-/// Returns the processing context for the current handler activation.
-///
-/// # Panics
-///
-/// This function panics, if no handler is currently active.
-#[must_use]
-#[track_caller]
-pub fn ctx() -> ProcessingCtx {
-    current().active_ctx().expect(ERR_NO_CURRENT_CTX)
-}
-
-const ERR_NO_CURRENT_CTX: &str = "cannot retrieve processing context, no node handler active";
-
-/// Schedule a message arrival to be executed at the given time.
-///
-/// This is a low level primitive to interact with the simulation runtime.
-/// Most public APIs like `schedule_at` or `send` are built on top of this function.
-///
-/// > *This function should only be called within the simulation*
-///
-/// # Panics
-///
-/// This function panics if the no runtime is currently active.
-/// Note that a runtime is active if a instance of [`Sim`](super::Sim) exists.
-#[track_caller]
-pub fn schedule_at(msg: Message, time: SimTime) {
-    assert!(time >= SimTime::now(), "cannot schedule events in the past");
-    schedule_message(msg, time, PtrHandler::current().expect("must be current"));
-}
-
-/// Schedules a message arrival to be executed in `dur` time.
-///
-/// See [`schedule_at`] for more information.
-#[track_caller]
-pub fn schedule_in(msg: Message, dur: Duration) {
-    schedule_at(msg, SimTime::now() + dur);
-}
-
-/// TODO: Doc
-#[track_caller]
-pub fn schedule_message(msg: Message, time: SimTime, handler: PtrHandler) {
-    EXEC_CTX.schedule_event(
-        NetEvents::HandlerMessageReceiveEvent(HandlerMessageReceiveEvent { handler, msg }),
-        time,
-    );
+pub fn try_current() -> Option<Arc<Node>> {
+    Node::try_current()
 }
 
 /// Schedules a event level handler activation using a specific closure
@@ -121,17 +72,16 @@ pub fn schedule_message(msg: Message, time: SimTime, handler: PtrHandler) {
 /// # Panics
 ///
 /// This function panics if the provided handler is not of type `T`.
-#[deprecated]
-pub fn schedule_activation<T: Handler + Send>(
-    activation: Activation,
+pub fn schedule_activation<T: ?Sized + Send + Sync + 'static>(
+    handler: Ptr<T>,
     time: SimTime,
-    act: impl FnOnce(&T, ProcessingCtx) + Send + 'static,
+    act: impl FnOnce(Ptr<T>) + Send + 'static,
 ) {
-    let typed = activation.ptr.typed::<T>().expect("failed");
     EXEC_CTX.schedule_event(
         NetEvents::HandlerActivationEvent(HandlerActivationEvent {
-            activation_fn: Box::new(move |ctx| act(&typed, ctx)),
-            activation,
+            handler: handler.owner,
+            node: handler.node(),
+            activation_fn: Box::new(move || act(handler)),
         }),
         time,
     );
@@ -184,4 +134,109 @@ pub fn report<E: Into<Box<dyn StdError + Send + Sync>>>(e: E) {
 #[track_caller]
 pub fn fail<E: Into<Box<dyn StdError + Send + Sync>>>(e: E) {
     EXEC_CTX.report_failure(Error::other(e));
+}
+
+const PANIC_GLOBALS_DROPPED: &str = "could not retrieve globals, simulation shutting down";
+
+impl Node {
+    /// Returns the object path of the node.
+    #[inline]
+    pub fn path(&self) -> ObjectPath {
+        self.table.read().path.clone()
+    }
+
+    #[inline]
+    pub(crate) fn set_path(&self, path: ObjectPath) {
+        self.table.write().path = path;
+    }
+
+    /// Returns a handle to the globals shared between nodes in the simulation.
+    ///
+    /// # Panics
+    ///
+    /// This function panics if the globals are dropped. This only happens in `Drop`
+    /// implementations
+    #[inline]
+    pub fn globals(&self) -> Arc<Globals> {
+        self.table
+            .read()
+            .globals
+            .upgrade()
+            .expect(PANIC_GLOBALS_DROPPED)
+    }
+
+    #[inline]
+    pub(crate) fn set_globals(&self, globals: &Arc<Globals>) {
+        self.table.write().globals = Arc::downgrade(globals);
+    }
+
+    /// The current unwind behaviour of this node.
+    #[inline]
+    pub fn unwind_behaviour(&self) -> UnwindBehaviour {
+        self.table.read().unwind_behaviour
+    }
+
+    /// Sets the unwind behaviour for the node from this point forward.
+    #[inline]
+    pub fn set_unwind_behaviour(&self, unwind_behaviour: UnwindBehaviour) {
+        self.table.write().unwind_behaviour = unwind_behaviour;
+    }
+
+    /// Returns a handle to a typed property on this module.
+    ///
+    /// See [`Prop`] for more information.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use des::prelude::*;
+    ///
+    /// # let node = NodePtr::create();
+    /// let sid = node.prop::<u32>("sid").unwrap();
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// This function is a shorthand for `prop_raw(key).typed::<T>()`.
+    /// See [`RawProp::typed`] for information on errors.
+    #[inline]
+    pub fn prop<T: PropType>(&self, key: &str) -> Result<Prop<T>, Error> {
+        self.table.write().props.get(key)
+    }
+
+    /// Returns a untyped property handle for the property under the given key.
+    ///
+    /// See [`RawProp`] for more information.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use des::prelude::*;
+    ///
+    /// # let node = NodePtr::create();
+    /// let sid = node.prop_raw("sid").as_value();
+    /// ```
+    #[inline]
+    pub fn prop_raw(&self, key: &str) -> RawProp {
+        self.table.write().props.get_raw(key)
+    }
+
+    /// Returns the keys to all available props.
+    ///
+    /// See [`Prop`] for more information.
+    #[inline]
+    pub fn prop_keys(&self) -> Vec<String> {
+        self.table.read().props.keys()
+    }
+
+    #[inline]
+    pub(crate) fn set_props(&self, props: Props) {
+        self.table.write().props = props;
+    }
+
+    /// Assigns a tokio handle to be joined by the end of the simulation.
+    pub fn join(&mut self, handle: JoinHandle<()>) {
+        // assert(self is active)
+        self.table.write().proc.joining.push(handle);
+    }
 }

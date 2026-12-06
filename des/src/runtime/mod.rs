@@ -2,7 +2,7 @@ use crate::{
     Error, ErrorKind, Failure,
     gate::Connection,
     module::{DummyModule, MOD_CTX, ModuleContext, try_current},
-    node::{self, NodePtr, PtrHandler},
+    node::{self, Node, Object, Ptr},
     prelude::{GateRef, Message, Module, ModuleRef, ObjectPath},
     runtime::{
         bench::Profiler, event::FutureEventSet, limit::RuntimeLimit, result::RuntimeResult,
@@ -669,18 +669,18 @@ impl<A: SimLifecycle> Sim<A> {
     }
 
     /// TODO: Doc
-    pub fn schedule_message_to(
+    pub fn schedule_message_to<T: ?Sized + Object>(
         &mut self,
         msg: impl Into<Message>,
-        handler: PtrHandler,
+        handler: Ptr<T>,
         time: SimTime,
     ) {
-        let event = HandlerMessageReceiveEvent {
-            handler,
-            msg: msg.into(),
-        };
-
-        self.add_event(NetEvents::HandlerMessageReceiveEvent(event), time);
+        todo!()
+        // let event = HandlerMessageReceiveEvent {
+        //     handler,
+        //     msg: msg.into(),
+        // };
+        // self.add_event(NetEvents::HandlerMessageReceiveEvent(event), time);
     }
 
     ///
@@ -762,7 +762,7 @@ fn report_panic(handle: &ModuleContext, info: &PanicHookInfo) {
     }
 }
 
-fn report_nodes_panic(handle: &NodePtr, info: &PanicHookInfo) {
+fn report_nodes_panic(handle: &Node, info: &PanicHookInfo) {
     let behaviour = handle.unwind_behaviour();
     if behaviour.ignore_panics {
         println!("< ig ori");

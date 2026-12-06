@@ -97,7 +97,6 @@ pub mod gate;
 pub mod message;
 pub mod module;
 pub mod node;
-pub mod nodee;
 pub mod p2p;
 pub mod processing;
 pub mod statistics;

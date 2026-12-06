@@ -9,7 +9,7 @@ use crate::{
     ObjectPath, Sim,
     gate::{GateClusterRef, GateRef},
     module::{Cfg, ModuleRef, Props, UnwindBehaviour},
-    node::{Handler, HandlerId, NodePtr, Ptr},
+    node::{Node, NodePtr, Obj, Object, Ptr, PtrObj},
     p2p::PointToPointDevice,
     processing::ProcessingStack,
     runtime::{
@@ -332,7 +332,7 @@ impl<A> SimBuilder<A> {
     /// # Panics
     ///
     /// This function panic if no node exists at `path`.
-    pub fn xgate(&mut self, path: impl Into<ObjectPath>, gate: &str) -> Ptr<PointToPointDevice> {
+    pub fn xgate(&mut self, path: impl Into<ObjectPath>, gate: &str) -> PtrObj<PointToPointDevice> {
         let path = path.into();
         let Some(node) = self.xget(&path) else {
             panic!("cannot create gate '{path}.{gate}', because node '{path}' does not exist")
@@ -443,11 +443,15 @@ impl<A> SimBuilder<A> {
     /// XNODE
     #[allow(clippy::missing_panics_doc)]
     #[track_caller]
-    pub fn xnode_simple<U: Handler>(&mut self, path: impl Into<ObjectPath>, handler: U) -> Ptr<U> {
+    pub fn xnode_simple<U: Object>(
+        &mut self,
+        path: impl Into<ObjectPath>,
+        handler: U,
+    ) -> Ptr<Obj<U>> {
         NodeBuilder::new(path.into(), self)
-            .attach("", Ptr::new(handler))
+            .attach(handler)
             .finish()
-            .get_object::<U>()
+            .get_unique::<U>()
             .unwrap()
     }
 
@@ -485,7 +489,7 @@ impl NodeBuilder {
             "cannot create node '{path}', node already exists"
         );
 
-        let node = NodePtr::create();
+        let node = Node::create();
         if let Some(parent) = path.nonzero_parent() {
             assert!(
                 builder.xget(parent.as_ref()).is_some(),
@@ -507,21 +511,35 @@ impl NodeBuilder {
     }
 
     /// Attaches a handler
+    pub fn attach<U: Object>(self, object: U) -> Self {
+        self.node.add(object);
+        // ptr.register_as_handler(id.into());
+        self
+    }
+
+    /// Attaches a handler
     #[allow(clippy::needless_pass_by_value, clippy::return_self_not_must_use)]
-    pub fn attach<U: Handler>(self, id: impl Into<HandlerId>, ptr: Ptr<U>) -> Self {
-        self.node.attach(&ptr);
-        ptr.register_as_handler(id.into());
+    pub fn attach_ptr<U>(self, object: &Ptr<U>) -> Self {
+        self.node.merge(&object.node());
+        // ptr.register_as_handler(id.into());
         self
     }
 
     /// Attaches a non-handler
-    pub fn provide<U: 'static>(self, object: &Ptr<U>) {
-        self.node.attach(object);
+    pub fn provide<U: Object>(self, object: U) {
+        self.node.add(object);
     }
 
     /// TODO: Doc
     #[must_use]
     pub fn finish(self) -> NodePtr {
         self.node
+    }
+}
+
+impl Deref for NodeBuilder {
+    type Target = Arc<Node>;
+    fn deref(&self) -> &Self::Target {
+        &self.node
     }
 }

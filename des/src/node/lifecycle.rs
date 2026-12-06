@@ -9,7 +9,7 @@ use tokio::task::yield_now;
 
 use crate::{
     Error, ErrorKind, Failure, JoinErrorKind,
-    nodee::{
+    node::{
         Node, Object,
         proc::{Harness, NodeActiveGuard},
     },

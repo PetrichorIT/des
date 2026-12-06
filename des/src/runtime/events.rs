@@ -6,8 +6,7 @@ use crate::{
     module::{
         ModuleContext, ModuleRef, SIGNAL_MODULE_PANICED, SIGNAL_SIM_START_DONE, Signal, State, emit,
     },
-    node::{self, Activation, NodePtr, ProcessingCtx, PtrHandler},
-    nodee::{self, Node, ObjUID},
+    node::{self, Node, ObjUID},
     runtime::{
         EventExecutionContext,
         event::{EventSink, SimLifecycle},
@@ -45,13 +44,7 @@ pub enum NetEvents {
     /// A notification that a module should now be restarted
     ModuleRestartEvent(ModuleRestartEvent),
     /// New handler activation API
-    HandlerMessageReceiveEvent(HandlerMessageReceiveEvent),
-    /// New handler activation API
     HandlerActivationEvent(HandlerActivationEvent),
-    /// New handler activation API
-    HandlerActivationEventNew(HandlerActivationEventNew),
-    /// New node activation API
-    NodeLifecycleEvent(NodeLifecycleEvent),
     #[cfg(feature = "async")]
     /// A async wakeup
     AsyncWakeupEvent(AsyncWakeupEvent),
@@ -65,10 +58,7 @@ impl NetEvents {
     /// Errors that may occur during the handling of the network event.
     pub fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
         match self {
-            Self::HandlerMessageReceiveEvent(event) => event.handle(rt),
             Self::HandlerActivationEvent(event) => event.handle(rt),
-            Self::HandlerActivationEventNew(event) => event.handle(rt),
-            Self::NodeLifecycleEvent(event) => event.handle(rt),
             //
             Self::MessageExitingConnection(event) => event.handle(rt),
             Self::HandleMessageEvent(event) => event.handle(rt),
@@ -83,64 +73,12 @@ impl NetEvents {
     }
 }
 
-/// A node activation driven by a message received by an associated
-/// handler.
-///
-/// This is functionally a specific implementation of `HandlerActivationEvent`, that
-/// is only modelled as a separated event for clarity and debuggability.
-#[derive(Debug)]
-pub struct HandlerMessageReceiveEvent {
-    /// The receiving handler
-    pub handler: PtrHandler,
-    /// The message
-    pub msg: Message,
-}
-
-impl HandlerMessageReceiveEvent {
-    fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
-        node::activate();
-        self.handler.receive_message(self.msg)?;
-        node::deactivate().finish_non_exclusive(rt)
-    }
-}
-
 /// A generic handler activation event. This can be used as a framework building block.
 ///
 /// The provided activation is executed in the normal event execution context for
 /// the handler `handler`. If additional Payload is required, store in the closure
 /// with a `move`.
 pub struct HandlerActivationEvent {
-    /// The handler that will be used to create the inital activation, where the closure is
-    /// evaluated. Note that this event will not call any `Handler` specific APIs but leaf the
-    /// activation to the closure
-    pub activation: Activation,
-    /// The activation that performs the event actions. The closure is provided
-    /// with a CTX to judge the execution enviroment.
-    pub activation_fn: Box<dyn FnOnce(ProcessingCtx) + Send>,
-}
-
-impl HandlerActivationEvent {
-    fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
-        node::activate();
-        self.activation.process(self.activation_fn).unwrap();
-        node::deactivate().finish_non_exclusive(rt)
-    }
-}
-
-impl Debug for HandlerActivationEvent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HandlerActivationEvent")
-            .field("activation", &self.activation)
-            .finish_non_exhaustive()
-    }
-}
-
-/// A generic handler activation event. This can be used as a framework building block.
-///
-/// The provided activation is executed in the normal event execution context for
-/// the handler `handler`. If additional Payload is required, store in the closure
-/// with a `move`.
-pub struct HandlerActivationEventNew {
     /// The handler that will be used to create the inital activation, where the closure is
     /// evaluated. Note that this event will not call any `Handler` specific APIs but leaf the
     /// activation to the closure
@@ -152,52 +90,20 @@ pub struct HandlerActivationEventNew {
     pub activation_fn: Box<dyn FnOnce() + Send>,
 }
 
-impl HandlerActivationEventNew {
+impl HandlerActivationEvent {
     fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
-        nodee::activate();
+        node::activate();
         self.node
             .handle_activation(self.handler, self.activation_fn);
-        nodee::deactivate().finish_non_exclusive(rt)
+        node::deactivate().finish_non_exclusive(rt)
     }
 }
 
-impl Debug for HandlerActivationEventNew {
+impl Debug for HandlerActivationEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HandlerActivationEventNew")
             .field("activation", &self.handler)
             .finish_non_exhaustive()
-    }
-}
-
-/// A node activation driven by a sim-wide lifecycle event
-#[derive(Debug)]
-pub struct NodeLifecycleEvent {
-    /// The node.
-    pub node: NodePtr,
-    /// A specification of the kind of lifecycle event.
-    pub kind: NodeLifcycleEventKind,
-}
-
-/// The different kinds of node lifecycle evnent
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NodeLifcycleEventKind {
-    /// When a node is started, usually at sim-start
-    Startup,
-    /// When a node is shutdown, usually at sim-end
-    Shutdown,
-    /// Time Driver Wakeup
-    TimeDriverWakeup,
-}
-
-impl NodeLifecycleEvent {
-    fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
-        node::activate();
-        match self.kind {
-            NodeLifcycleEventKind::Startup => self.node.at_sim_start(),
-            NodeLifcycleEventKind::Shutdown => self.node.at_sim_end().unwrap(),
-            NodeLifcycleEventKind::TimeDriverWakeup => self.node.wakeup().unwrap(),
-        }
-        node::deactivate().finish_non_exclusive(rt)
     }
 }
 

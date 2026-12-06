@@ -11,7 +11,7 @@ use tokio::{
 };
 
 use crate::{
-    nodee::{ObjUID, Object, Ptr, schedule_activation},
+    node::{ObjUID, Object, Ptr, schedule_activation},
     time::{Driver, SimTime, TimerSlot},
 };
 
@@ -52,7 +52,7 @@ impl Node {
     }
 }
 
-impl<T: ?Sized + Object> Ptr<T> {
+impl<T: ?Sized + Send + Sync + 'static> Ptr<T> {
     /// See [`Ptr::<T>::schedule_activation`].
     pub fn schedule_activation(&self, activation: impl FnOnce(Ptr<T>) + Send + 'static) {
         self.schedule_activation_at(activation, SimTime::now());

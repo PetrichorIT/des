@@ -3,7 +3,7 @@
 use crate::{
     message::Message,
     module::Module,
-    node::{self, Handler, ProcessingCtx},
+    node::{self, Object},
     prelude::current,
     runtime::IntoModuleTree,
 };
@@ -421,37 +421,37 @@ cfg_async! {
          }
     }
 
-    impl Handler for AsyncHandler {
-        fn at_sim_start(&mut self, _: ProcessingCtx) {
-            let rx = self.rx.take().unwrap_or_else(|| {
-                let (tx, rx) = mpsc::channel(8);
-                self.tx = tx;
-                rx
-            });
-
-            let fut = (self.generator)(rx);
-            let fut = async move {
-                fut.await;
-            };
-
-            if self.require_join {
-                node::current().join(tokio::spawn(fut));
-            } else {
-                tokio::spawn(fut);
-            }
-       }
-
-        fn receive(&self, _: ProcessingCtx, msg: Message) -> Result<(), crate::Error>{
-           if let Err(e) = self.tx.try_send(msg) {
-               assert!(!self.require_recv, "failed to receive an incoming packet: {e}");
-           }
-           Ok(())
-       }
-
-        fn at_sim_end(&mut self, _: ProcessingCtx) -> Result<(), crate::Error> {
-           Ok(())
-        }
-    }
+//     impl Object for AsyncHandler {
+//         fn at_sim_start(&self) {
+//             let rx = self.rx.take().unwrap_or_else(|| {
+//                 let (tx, rx) = mpsc::channel(8);
+//                 self.tx = tx;
+//                 rx
+//             });
+//
+//             let fut = (self.generator)(rx);
+//             let fut = async move {
+//                 fut.await;
+//             };
+//
+//             if self.require_join {
+//                 node::current().join(tokio::spawn(fut));
+//             } else {
+//                 tokio::spawn(fut);
+//             }
+//        }
+//
+//         fn receive(&self, _: ProcessingCtx, msg: Message) -> Result<(), crate::Error>{
+//            if let Err(e) = self.tx.try_send(msg) {
+//                assert!(!self.require_recv, "failed to receive an incoming packet: {e}");
+//            }
+//            Ok(())
+//        }
+//
+//         fn at_sim_end(&self) -> Result<(), crate::Error> {
+//            Ok(())
+//         }
+//     }
 
     impl std::fmt::Debug for AsyncHandler {
         fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {

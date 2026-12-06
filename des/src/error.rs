@@ -11,11 +11,7 @@ use std::{
 
 use tracing_error::{SpanTrace, SpanTraceStatus};
 
-use crate::{
-    ObjectPath,
-    node::{self, NodePtr},
-    prelude::try_current,
-};
+use crate::{ObjectPath, node, prelude::try_current};
 
 /// An simulation error produced by the `net` feature.
 #[derive(Debug)]
@@ -60,7 +56,7 @@ impl Error {
             repr: Box::new(Repr {
                 origin: try_current()
                     .map(|v| v.path())
-                    .or_else(|| node::try_current().as_ref().map(NodePtr::path))
+                    .or_else(|| node::try_current().as_ref().map(|v| v.path()))
                     .unwrap_or_default(),
                 kind,
                 backtrace: Backtrace::capture(),
