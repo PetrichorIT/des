@@ -3,7 +3,7 @@ use crate::{
     ObjectPath,
     channel::SendError,
     message::{Message, MessageBody},
-    node::{Node, Obj, Object, Ptr, PtrObj, current},
+    node::{Me, Node, Object, Ptr, current},
     time::SimTime,
 };
 use std::{cell::RefCell, collections::VecDeque, fmt::Debug, sync::Arc, time::Duration};
@@ -16,6 +16,7 @@ pub use self::helper::*;
 
 /// A P2P network adapter
 pub struct PointToPointDevice {
+    me: Me<Self>,
     key: String,
     dispatch_ptr: RefCell<Option<Ptr<dyn Object>>>,
     conn: RefCell<Option<Connection>>,
@@ -25,7 +26,7 @@ pub struct PointToPointDevice {
 struct Connection {
     metrics: PointToPointChannelMetrics,
     busy_till: Option<SimTime>,
-    remote: PtrObj<PointToPointDevice>,
+    remote: Ptr<PointToPointDevice>,
     queue: VecDeque<Message>,
     queue_fill_state: usize,
 }
@@ -47,19 +48,19 @@ pub struct PointToPointChannelMetrics {
 impl Node {
     /// Returns a unstructured list of all gates from the current module.
     #[must_use]
-    pub fn gates(self: &Arc<Self>) -> Vec<PtrObj<PointToPointDevice>> {
+    pub fn gates(self: &Arc<Self>) -> Vec<Ptr<PointToPointDevice>> {
         self.get_all::<PointToPointDevice>()
     }
 
     /// Creates or retrieves a PTR gate
     #[must_use]
-    pub fn gate(self: &Arc<Self>, key: &str) -> Option<PtrObj<PointToPointDevice>> {
+    pub fn gate(self: &Arc<Self>, key: &str) -> Option<Ptr<PointToPointDevice>> {
         self.gates().into_iter().find(|p| p.key == key)
     }
 
     /// Creates or retrieves a PTR gate
     #[allow(clippy::must_use_candidate)]
-    pub fn create_gate(self: &Arc<Self>, key: &str) -> PtrObj<PointToPointDevice> {
+    pub fn create_gate(self: &Arc<Self>, key: &str) -> Ptr<PointToPointDevice> {
         let gate = self.add(PointToPointDevice::create_gate(key.to_owned()));
         // gate.register_as_handler(key.into());
         gate
@@ -69,6 +70,7 @@ impl Node {
 impl PointToPointDevice {
     fn create_gate(key: String) -> Self {
         PointToPointDevice {
+            me: Me::new(),
             key,
             conn: RefCell::new(None),
             dispatch_ptr: RefCell::new(None),
@@ -76,15 +78,15 @@ impl PointToPointDevice {
     }
 }
 
-impl PtrObj<PointToPointDevice> {
+impl PointToPointDevice {
     /// The fully quialified path of the gate
     #[must_use]
     pub fn path(&self) -> ObjectPath {
-        self.node().path().appended_gate(&self.key)
+        self.me.node().path().appended_gate(&self.key)
     }
 
     /// Simple connection.
-    pub fn connect(&self, peer: &Self) {
+    pub fn connect(&self, peer: &Ptr<Self>) {
         self.connect_with(
             peer,
             PointToPointChannelMetrics {
@@ -101,7 +103,7 @@ impl PtrObj<PointToPointDevice> {
     /// # Panics
     ///
     /// This function panics if the peers are already part of a connection.
-    pub fn connect_with(&self, peer: &Self, metrics: PointToPointChannelMetrics) {
+    pub fn connect_with(&self, peer: &Ptr<Self>, metrics: PointToPointChannelMetrics) {
         assert!(self.conn.borrow().is_none());
         assert!(peer.conn.borrow().is_none());
 
@@ -116,7 +118,7 @@ impl PtrObj<PointToPointDevice> {
         *peer.conn.borrow_mut() = Some(Connection {
             metrics,
             busy_till: None,
-            remote: self.clone(),
+            remote: self.me.this(),
             queue: VecDeque::default(),
             queue_fill_state: 0,
         });
@@ -144,13 +146,13 @@ impl PtrObj<PointToPointDevice> {
             self.conn
                 .borrow()
                 .as_ref()
-                .is_some_and(|v| Ptr::ptr_eq(&v.remote, peer))
+                .is_some_and(|v| Ptr::ptr_eq(&v.remote, &peer.me.this()))
         );
         assert!(
             peer.conn
                 .borrow()
                 .as_ref()
-                .is_some_and(|v| Ptr::ptr_eq(&v.remote, self))
+                .is_some_and(|v| Ptr::ptr_eq(&v.remote, &self.me.this()))
         );
 
         *self.conn.borrow_mut() = None;
@@ -163,7 +165,7 @@ impl PtrObj<PointToPointDevice> {
         local_handler: Ptr<dyn Object>,
         remote_handler: Ptr<dyn Object>,
         metrics: PointToPointChannelMetrics,
-    ) -> (Self, Self) {
+    ) -> (Ptr<Self>, Ptr<Self>) {
         let l = Node::create();
         let r = Node::create();
 
@@ -180,7 +182,7 @@ impl PtrObj<PointToPointDevice> {
 // TODO:
 // bundle queue and limit in one data-structure
 
-impl Obj<PointToPointDevice> {
+impl PointToPointDevice {
     /// The local dispatch of the point to point device
     pub fn dispatch_ptr(&self) -> Option<Ptr<dyn Object>> {
         self.dispatch_ptr.borrow().clone()
@@ -192,7 +194,7 @@ impl Obj<PointToPointDevice> {
     }
 
     /// Returns the peered network device
-    pub fn peer(&self) -> Option<PtrObj<PointToPointDevice>> {
+    pub fn peer(&self) -> Option<Ptr<PointToPointDevice>> {
         self.conn.borrow().as_ref().map(|v| v.remote.clone())
     }
 
@@ -226,7 +228,8 @@ impl Obj<PointToPointDevice> {
 
             tracing::debug!(target: "gate/p2p", scheduled=conn.queue.is_empty(), "queue packet");
             if conn.queue.is_empty() {
-                self.this()
+                self.me
+                    .this()
                     .schedule_activation_at(|this| this.on_send_wakeup(), busy_till);
             }
             conn.queue_fill_state += msg.byte_len();
@@ -256,13 +259,14 @@ impl Obj<PointToPointDevice> {
         conn.transmit(pkt, SimTime::now());
 
         if !conn.queue.is_empty() {
-            self.this()
+            self.me
+                .this()
                 .schedule_activation_at(|this| this.on_send_wakeup(), conn.busy_till.unwrap());
         }
     }
 
     fn on_receive(&self, mut msg: Message) {
-        msg.header.last_device = Some(self.this());
+        msg.header.last_device = Some(self.me.this());
 
         tracing::trace!("receive packet");
         self.dispatch_ptr
@@ -335,9 +339,16 @@ impl Object for PointToPointDevice {
                 return;
             };
 
-            tracing::trace!("setting auto-dispatch {:?}", handler.id(),);
+            tracing::trace!("setting auto-dispatch {:?}", handler.uid(),);
             self.dispatch_ptr.borrow_mut().replace(handler);
         }
+    }
+
+    fn views(registrar: &mut crate::node::Registrar<Self>)
+    where
+        Self: Sized,
+    {
+        registrar.attr("key", String::default, |v| v.key.clone(), |_, _| todo!());
     }
 }
 
@@ -472,7 +483,7 @@ mod tests {
         let a = sim.xnode("a").attach(EchoViaGate);
         let b = sim.xnode("b").attach(EchoViaGate);
 
-        let (ga, gb) = PtrObj::<PointToPointDevice>::pair(
+        let (ga, gb) = PointToPointDevice::pair(
             a.get_unique::<EchoViaGate>()
                 .unwrap()
                 .cast::<dyn Object>()

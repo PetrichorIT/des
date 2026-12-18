@@ -30,7 +30,7 @@ use crate::{
     ObjectPath, Sim,
     gate::{GateClusterRef, GateRef},
     module::{Cfg, ModuleRef, Props, UnwindBehaviour},
-    node::{Node, NodePtr, Obj, Object, Ptr, PtrObj},
+    node::{Node, NodePtr, Object, Ptr},
     p2p::PointToPointDevice,
     processing::ProcessingStack,
     runtime::{
@@ -353,7 +353,7 @@ impl<A> SimBuilder<A> {
     /// # Panics
     ///
     /// This function panic if no node exists at `path`.
-    pub fn xgate(&mut self, path: impl Into<ObjectPath>, gate: &str) -> PtrObj<PointToPointDevice> {
+    pub fn xgate(&mut self, path: impl Into<ObjectPath>, gate: &str) -> Ptr<PointToPointDevice> {
         let path = path.into();
         let Some(node) = self.xget(&path) else {
             panic!("cannot create gate '{path}.{gate}', because node '{path}' does not exist")
@@ -464,11 +464,7 @@ impl<A> SimBuilder<A> {
     /// XNODE
     #[allow(clippy::missing_panics_doc)]
     #[track_caller]
-    pub fn xnode_simple<U: Object>(
-        &mut self,
-        path: impl Into<ObjectPath>,
-        handler: U,
-    ) -> Ptr<Obj<U>> {
+    pub fn xnode_simple<U: Object>(&mut self, path: impl Into<ObjectPath>, handler: U) -> Ptr<U> {
         NodeBuilder::new(path.into(), self)
             .attach(handler)
             .finish()

@@ -2,7 +2,7 @@
 
 use super::MessageBody;
 use crate::gate::GateRef;
-use crate::node::PtrObj;
+use crate::node::Ptr;
 use crate::p2p::PointToPointDevice;
 use crate::time::SimTime;
 
@@ -25,8 +25,8 @@ pub struct Header {
     pub kind: MessageKind, // Ethertype
     pub creation_time: SimTime,
     pub send_time: SimTime,
-    pub last_gate: Option<GateRef>,                      // Path info
-    pub last_device: Option<PtrObj<PointToPointDevice>>, // Path info
+    pub last_gate: Option<GateRef>,                   // Path info
+    pub last_device: Option<Ptr<PointToPointDevice>>, // Path info
 
     pub src: [u8; 6],
     pub dst: [u8; 6],

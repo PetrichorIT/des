@@ -96,6 +96,7 @@ pub mod channel;
 pub mod gate;
 pub mod message;
 pub mod module;
+#[macro_use]
 pub mod node;
 pub mod p2p;
 pub mod processing;

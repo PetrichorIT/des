@@ -10,7 +10,7 @@ use crate::{
     Error, ObjectPath,
     message::Message,
     module::{Prop, PropType, Props, RawProp, UnwindBehaviour},
-    node::{Node, Object, Ptr, Query},
+    node::{Node, Object, Ptr},
     runtime::{EventExecutionContext, Globals, HandlerActivationEvent, NetEvents},
     time::SimTime,
 };
@@ -293,15 +293,18 @@ impl Node {
 
     /// Schedules an activation of this handler, with the provided closure
     /// being executed in an event enviroment.
-    pub fn dispatch<T: Query>(self: Arc<Self>, act: impl FnOnce(Ptr<T::View>) + Send + 'static) {
+    pub fn dispatch<T: ?Sized + Send + Sync + 'static>(
+        self: Arc<Self>,
+        act: impl FnOnce(Ptr<T>) + Send + 'static,
+    ) {
         self.dispatch_at::<T>(act, SimTime::now());
     }
 
     /// Schedules an activation of this handler, with the provided closure
     /// being executed in an event enviroment at the specified time.
-    pub fn dispatch_at<T: Query>(
+    pub fn dispatch_at<T: ?Sized + Send + Sync + 'static>(
         self: Arc<Self>,
-        act: impl FnOnce(Ptr<T::View>) + Send + 'static,
+        act: impl FnOnce(Ptr<T>) + Send + 'static,
         time: SimTime,
     ) {
         self.get_unique::<T>()

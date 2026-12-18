@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::HashSet, sync::Arc};
 
 use crate::{
     message::Body,
-    node::{Node, NodePtr, Object, Query},
+    node::{Node, NodePtr, Object},
     time::SimTime,
 };
 
@@ -28,10 +28,6 @@ pub trait SignalCallback: Send + Sync + 'static {
     fn on_signal(&self, signal: Signal) {
         let _ = signal;
     }
-}
-
-impl Query for dyn SignalCallback {
-    type View = Self;
 }
 
 /// A managment structure for maintaining singals

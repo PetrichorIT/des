@@ -7,21 +7,13 @@ trait NetDevice: Send + Sync {
 struct Ethernet {
     mtu: u16,
 }
-impl NetDevice for Obj<Ethernet> {
+impl NetDevice for Ethernet {
     fn mtu(&self) -> u16 {
-        self.this().mtu
+        self.mtu
     }
 }
 
-impl Object for Ethernet {
-    fn views(r: &mut Registrar<Self>) {
-        r.view::<dyn NetDevice>(|c| c);
-    }
-}
-
-impl Query for dyn NetDevice {
-    type View = Self;
-}
+object!(Ethernet: NetDevice);
 
 fn eth(mtu: u16) -> Ethernet {
     Ethernet { mtu }
@@ -48,7 +40,7 @@ fn main() {
     // only a Ptr from the absorbed side remains: everything stays alive
     let (wa, wb) = (Arc::downgrade(&a), Arc::downgrade(&b));
     drop((a, b, x));
-    assert_eq!(y.this().mtu, 9000);
+    assert_eq!(y.mtu, 9000);
     assert_eq!(y.node().get_all::<Ethernet>().len(), 3);
     drop(y);
     assert!(wa.upgrade().is_none() && wb.upgrade().is_none()); // no leak
@@ -60,7 +52,7 @@ fn main() {
     a.merge(&b);
     let y_ref = x.node().get_all::<Ethernet>()[1].clone();
     drop((a, b, y));
-    assert_eq!(y_ref.this().mtu, 2);
+    assert_eq!(y_ref.mtu, 2);
 
     // concurrent merges, adds and lookups
     // for _ in 0..500 {
