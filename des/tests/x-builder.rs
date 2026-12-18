@@ -43,7 +43,7 @@ pub use common::*;
 // }
 
 pub struct NopModule;
-impl Handler for NopModule {}
+impl Object for NopModule {}
 
 #[test]
 #[serial]

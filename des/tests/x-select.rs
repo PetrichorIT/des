@@ -7,8 +7,8 @@ struct Main;
 static A: AtomicUsize = AtomicUsize::new(0);
 static B: AtomicUsize = AtomicUsize::new(0);
 
-impl Handler for Main {
-    fn at_sim_start(&mut self, _: ProcessingCtx) {
+impl Object for Main {
+    fn at_sim_start(&self) {
         tokio::spawn(async {
             tokio::select! {
                 // Note that this test may change its result, if another call to the RNG

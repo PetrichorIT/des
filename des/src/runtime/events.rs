@@ -6,7 +6,7 @@ use crate::{
     module::{
         ModuleContext, ModuleRef, SIGNAL_MODULE_PANICED, SIGNAL_SIM_START_DONE, Signal, State, emit,
     },
-    node::{self, Node, ObjUID},
+    node::{self, Node, NodePtr, ObjUID},
     runtime::{
         EventExecutionContext,
         event::{EventSink, SimLifecycle},
@@ -45,6 +45,8 @@ pub enum NetEvents {
     ModuleRestartEvent(ModuleRestartEvent),
     /// New handler activation API
     HandlerActivationEvent(HandlerActivationEvent),
+    /// A shared node event
+    NodeEvent(NodeEvent),
     #[cfg(feature = "async")]
     /// A async wakeup
     AsyncWakeupEvent(AsyncWakeupEvent),
@@ -59,6 +61,7 @@ impl NetEvents {
     pub fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
         match self {
             Self::HandlerActivationEvent(event) => event.handle(rt),
+            Self::NodeEvent(event) => event.handle(rt),
             //
             Self::MessageExitingConnection(event) => event.handle(rt),
             Self::HandleMessageEvent(event) => event.handle(rt),
@@ -103,6 +106,37 @@ impl Debug for HandlerActivationEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HandlerActivationEventNew")
             .field("activation", &self.handler)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A node scoped event, not bound to any specific handler
+pub struct NodeEvent {
+    /// The node
+    pub node: NodePtr,
+    /// The kind
+    pub kind: NodeEventKind,
+}
+
+/// The different kinds of node-wide events
+#[derive(Debug)]
+pub enum NodeEventKind {
+    /// A wakeup for the tok-io drivers
+    Wakeup,
+}
+
+impl NodeEvent {
+    fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
+        node::activate();
+        self.node.handle_node_scope(self.kind);
+        node::deactivate().finish_non_exclusive(rt)
+    }
+}
+
+impl Debug for NodeEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeEvent")
+            .field("node", &self.node)
             .finish_non_exhaustive()
     }
 }

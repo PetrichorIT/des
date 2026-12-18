@@ -1,13 +1,19 @@
 //! Custom module blocks that simplify the `Module` API.
 
 use crate::{
+    Error, ErrorKind,
     message::Message,
-    module::Module,
-    node::{self, Object},
-    prelude::current,
+    module::{Module, current},
+    node::{self, Object, fail_with_error},
+    p2p::PointToPointDevice,
     runtime::IntoModuleTree,
 };
-use std::{error::Error, time::Duration};
+use std::{
+    error::Error as StdError,
+    io,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 /// A constructor that allows the creation of the module within the node-context of the
 /// about-to-be-created node.
@@ -81,7 +87,7 @@ where
 impl<Handler, Err> HandlerFn<Handler>
 where
     Handler: FnMut(Message) -> Result<(), Err>,
-    Err: Error,
+    Err: StdError,
 {
     /// Creates a new wrapper for a function returning some `Result`.
     ///
@@ -175,7 +181,7 @@ impl<Gen, State, Handler, Err> ModuleFn<Gen, State, Handler>
 where
     Gen: FnMut() -> State,
     Handler: FnMut(&mut State, Message) -> Result<(), Err> + 'static,
-    Err: Error,
+    Err: StdError,
 {
     /// Creates a new wrapper for a function returning some `Result`.
     ///
@@ -233,6 +239,113 @@ where
     }
 }
 
+type BoxedFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// An async handler
+pub struct AsyncObjectHandler {
+    tx: OnceLock<Sender<Message>>,
+    fut: Mutex<Option<Box<dyn FnOnce(Receiver<Message>) -> BoxedFuture + Send + Sync>>>,
+    require_recv: bool,
+    require_join: bool,
+}
+
+impl AsyncObjectHandler {
+    /// Sets the handler to require a join
+    #[must_use]
+    pub fn require_join(mut self) -> Self {
+        self.require_join = true;
+        self
+    }
+
+    /// Configures the handler so, that all incoming packets must be
+    /// read from the `rx` queue. If that does not happen, the module will panic.
+    #[must_use]
+    pub fn require_recv(mut self) -> Self {
+        self.require_recv = true;
+        self
+    }
+
+    /// Creates a new async handler
+    pub fn new<F, Fut>(f: F) -> Self
+    where
+        F: FnOnce(Receiver<Message>) -> Fut,
+        F: Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        Self {
+            fut: Mutex::new(Some(Box::new(move |rx| Box::pin(f(rx))))),
+            tx: OnceLock::new(),
+            require_join: false,
+            require_recv: false,
+        }
+    }
+
+    /// A failable API
+    pub fn failable<F, Fut, E>(f: F) -> Self
+    where
+        F: FnOnce(Receiver<Message>) -> Fut,
+        F: Send + Sync + 'static,
+        Fut: Future<Output = Result<(), E>> + Send + 'static,
+        E: StdError + Send + Sync + 'static,
+    {
+        Self {
+            fut: Mutex::new(Some(Box::new(move |rx| {
+                Box::pin(async move {
+                    let result = f(rx).await;
+                    if let Err(err) = result {
+                        fail_with_error(Error::new_current(ErrorKind::ModuleFailed(Box::new(err))));
+                    }
+                })
+            }))),
+            tx: OnceLock::new(),
+            require_join: false,
+            require_recv: false,
+        }
+    }
+
+    /// Shortcut for IO errors
+    pub fn io<F, Fut, E>(f: F) -> Self
+    where
+        F: FnOnce(Receiver<Message>) -> Fut,
+        F: Send + Sync + 'static,
+        Fut: Future<Output = Result<(), io::Error>> + Send + 'static,
+    {
+        Self::failable(f)
+    }
+}
+
+impl Object for AsyncObjectHandler {
+    fn at_sim_start(&self) {
+        let (tx, rx) = mpsc::channel(8);
+        self.tx.set(tx).expect("was set before");
+
+        let handle = tokio::spawn((self
+            .fut
+            .lock()
+            .expect("failed to get lock")
+            .take()
+            .expect("value stolen"))(rx));
+        if self.require_join {
+            node::current().join(handle);
+        }
+
+        for p2p in node::current().get_all::<PointToPointDevice>() {
+            if p2p.dispatch_ptr().is_none() {
+                p2p.set_dispatch_ptr(node::current().get_active::<dyn Object>().unwrap());
+            }
+        }
+    }
+
+    fn receive_from(&self, msg: Message) {
+        if let Err(e) = self.tx.get().expect("no init").try_send(msg) {
+            assert!(
+                !self.require_recv,
+                "failed to receive an incoming packet: {e}"
+            );
+        }
+    }
+}
+
 cfg_async! {
     use tokio::{
         sync::mpsc::{self, Receiver, Sender},
@@ -282,7 +395,6 @@ cfg_async! {
     }
 
     type BoxedGen = Box<dyn FnMut(Receiver<Message>) -> BoxedFuture + Send>;
-    type BoxedFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
     impl AsyncHandler {
         /// Sets the handler to require a join
@@ -352,7 +464,7 @@ cfg_async! {
             Failable: Send + 'static,
             Fut: Future<Output = Result<(), Err>>,
             Fut: Send + 'static,
-            Err: Error
+            Err: StdError
         {
             let (tx, rx) = mpsc::channel(8);
             Self {
@@ -454,6 +566,12 @@ cfg_async! {
 //     }
 
     impl std::fmt::Debug for AsyncHandler {
+        fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+            write!(f, "AsyncFn")
+        }
+    }
+
+    impl std::fmt::Debug for AsyncObjectHandler {
         fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
             write!(f, "AsyncFn")
         }

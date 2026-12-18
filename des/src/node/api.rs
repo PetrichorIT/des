@@ -1,14 +1,16 @@
 use std::{
     error::Error as StdError,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use tokio::task::JoinHandle;
 
 use crate::{
     Error, ObjectPath,
+    message::Message,
     module::{Prop, PropType, Props, RawProp, UnwindBehaviour},
-    node::{Node, Object, Ptr},
+    node::{Node, Object, Ptr, Query},
     runtime::{EventExecutionContext, Globals, HandlerActivationEvent, NetEvents},
     time::SimTime,
 };
@@ -87,6 +89,50 @@ pub fn schedule_activation<T: ?Sized + Send + Sync + 'static>(
     );
 }
 
+/// Schedule a message arrival to be executed at the given time.
+///
+/// This is a low level primitive to interact with the simulation runtime.
+/// Most public APIs like `schedule_at` or `send` are built on top of this function.
+///
+/// > *This function should only be called within the simulation*
+///
+/// # Panics
+///
+/// This function panics if the no runtime is currently active.
+/// Note that a runtime is active if a instance of [`Sim`](super::Sim) exists.
+#[track_caller]
+pub fn schedule_at(msg: Message, time: SimTime) {
+    assert!(time >= SimTime::now(), "cannot schedule events in the past");
+    schedule_message(
+        msg,
+        time,
+        Node::current()
+            .get_active::<dyn Object>()
+            .expect("must be current"),
+    );
+}
+
+/// TODO: Doc
+#[track_caller]
+pub fn schedule_message(msg: Message, time: SimTime, handler: Ptr<dyn Object>) {
+    EXEC_CTX.schedule_event(
+        NetEvents::HandlerActivationEvent(HandlerActivationEvent {
+            handler: handler.owner,
+            node: handler.node(),
+            activation_fn: Box::new(move || handler.receive_from(msg)),
+        }),
+        time,
+    );
+}
+
+/// Schedules a message arrival to be executed in `dur` time.
+///
+/// See [`schedule_at`] for more information.
+#[track_caller]
+pub fn schedule_in(msg: Message, dur: Duration) {
+    schedule_at(msg, SimTime::now() + dur);
+}
+
 /// Low-level event scheduling
 #[track_caller]
 pub fn schedule_event(events: NetEvents, time: SimTime) {
@@ -134,6 +180,11 @@ pub fn report<E: Into<Box<dyn StdError + Send + Sync>>>(e: E) {
 #[track_caller]
 pub fn fail<E: Into<Box<dyn StdError + Send + Sync>>>(e: E) {
     EXEC_CTX.report_failure(Error::other(e));
+}
+
+#[track_caller]
+pub(crate) fn fail_with_error(error: Error) {
+    EXEC_CTX.report_failure(error);
 }
 
 const PANIC_GLOBALS_DROPPED: &str = "could not retrieve globals, simulation shutting down";
@@ -191,7 +242,7 @@ impl Node {
     /// ```
     /// use des::prelude::*;
     ///
-    /// # let node = NodePtr::create();
+    /// # let node = Node::create();
     /// let sid = node.prop::<u32>("sid").unwrap();
     /// ```
     ///
@@ -213,7 +264,7 @@ impl Node {
     /// ```
     /// use des::prelude::*;
     ///
-    /// # let node = NodePtr::create();
+    /// # let node = Node::create();
     /// let sid = node.prop_raw("sid").as_value();
     /// ```
     #[inline]
@@ -235,8 +286,44 @@ impl Node {
     }
 
     /// Assigns a tokio handle to be joined by the end of the simulation.
-    pub fn join(&mut self, handle: JoinHandle<()>) {
+    pub fn join(&self, handle: JoinHandle<()>) {
         // assert(self is active)
         self.table.write().proc.joining.push(handle);
     }
+
+    /// Schedules an activation of this handler, with the provided closure
+    /// being executed in an event enviroment.
+    pub fn dispatch<T: Query>(self: Arc<Self>, act: impl FnOnce(Ptr<T::View>) + Send + 'static) {
+        self.dispatch_at::<T>(act, SimTime::now());
+    }
+
+    /// Schedules an activation of this handler, with the provided closure
+    /// being executed in an event enviroment at the specified time.
+    pub fn dispatch_at<T: Query>(
+        self: Arc<Self>,
+        act: impl FnOnce(Ptr<T::View>) + Send + 'static,
+        time: SimTime,
+    ) {
+        self.get_unique::<T>()
+            .expect(PANIC_NO_SUCH_OBJECT)
+            .dispatch_at(act, time);
+    }
+}
+
+const PANIC_NO_SUCH_OBJECT: &str = "no such unique object";
+
+impl<T: ?Sized + Send + Sync + 'static> Ptr<T> {
+    /// Schedules an activation of this handler, with the provided closure
+    /// being executed in an event enviroment.
+    pub fn dispatch(&self, act: impl FnOnce(Ptr<T>) + Send + 'static) {
+        schedule_activation(self.clone(), SimTime::now(), act);
+    }
+
+    /// Schedules an activation of this handler, with the provided closure
+    /// being executed in an event enviroment at the specified time.
+    pub fn dispatch_at(&self, act: impl FnOnce(Ptr<T>) + Send + 'static, time: SimTime) {
+        schedule_activation(self.clone(), time, act);
+    }
+
+    // pub fn execute(&self, act: impl FnOnce(Ptr<T>) + Send + 'static) {}
 }

@@ -1,7 +1,7 @@
 use std::{
     cell::RefCell,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -10,19 +10,19 @@ use std::{
 use des::{
     Error, Sim,
     message::Message,
-    node::{Object, PtrObj, current},
-    p2p::PointToPointDevice,
-    runtime::handlers::AsyncHandler,
+    node::{Object, current},
+    runtime::handlers::AsyncObjectHandler,
     time::{self, MissedTickBehavior, SimTime},
 };
 
+use des_sync_utils::Mutex;
 use serial_test::serial;
 use tokio::{
     sync::{
         Semaphore,
         mpsc::{self, Receiver, Sender},
     },
-    task::{JoinHandle, JoinSet},
+    task::JoinSet,
 };
 
 #[test]
@@ -31,17 +31,17 @@ fn quasai_sync_non_blocking() {
     let mut sim = Sim::new(());
     let root = sim
         .xnode("root")
-        .attach(QuasaiSyncModule::default().into())
+        .attach(QuasaiSyncModule::default())
         .finish();
     let other = sim
         .xnode("other")
-        .attach(QuasaiSyncModule::default().into())
+        .attach(QuasaiSyncModule::default())
         .finish();
 
     let mut rt = sim.seeded(123).build();
 
-    let root = root.get_object::<QuasaiSyncModule>().unwrap().as_handler();
-    let other = other.get_object::<QuasaiSyncModule>().unwrap().as_handler();
+    let root = root.get_unique::<QuasaiSyncModule>().unwrap();
+    let other = other.get_unique::<QuasaiSyncModule>().unwrap();
 
     rt.schedule_message_to(Message::default().with_id(1), root.clone(), SimTime::ZERO);
     rt.schedule_message_to(Message::default().with_id(2), root, SimTime::ZERO);
@@ -62,7 +62,7 @@ struct QuasaiSyncModule {
 }
 
 impl Object for QuasaiSyncModule {
-    fn receive_from(&self, msg: Message, from: PtrObj<PointToPointDevice>) {
+    fn receive_from(&self, msg: Message) {
         println!("[{}] Received msg: {}", current().path(), msg.header.id);
         self.counter
             .fetch_add(msg.header.id as usize, Ordering::SeqCst);
@@ -77,18 +77,14 @@ fn worker_task() {
     let (tx, rx) = mpsc::channel(32);
     let node = sim
         .xnode("alice")
-        .attach(
-            "",
-            WorkerTaskNode {
-                tx,
-                rx: RefCell::new(Some(rx)),
-                cnt: Arc::default(),
-            }
-            .into(),
-        )
+        .attach(WorkerTaskNode {
+            tx,
+            rx: RefCell::new(Some(rx)),
+            cnt: Arc::default(),
+        })
         .finish();
 
-    let worker = node.get_object::<WorkerTaskNode>().unwrap().as_handler();
+    let worker = node.get_unique::<WorkerTaskNode>().unwrap();
     let mut rt = sim.build();
     rt.schedule_message_to(Message::default().with_id(2), worker.clone(), 1.0.into());
     rt.schedule_message_to(Message::default().with_id(3), worker.clone(), 2.0.into());
@@ -98,14 +94,7 @@ fn worker_task() {
     let result = rt.run();
     assert!(result.error.is_none());
     assert_eq!(result.time, 4.0);
-    assert_eq!(
-        worker
-            .typed::<WorkerTaskNode>()
-            .unwrap()
-            .cnt
-            .load(Ordering::SeqCst),
-        2 + 3 + 4 + 5
-    );
+    assert_eq!(worker.cnt.load(Ordering::SeqCst), 2 + 3 + 4 + 5);
 }
 
 struct WorkerTaskNode {
@@ -113,6 +102,8 @@ struct WorkerTaskNode {
     rx: RefCell<Option<Receiver<Message>>>,
     cnt: Arc<AtomicUsize>,
 }
+
+unsafe impl Sync for WorkerTaskNode {}
 
 impl Object for WorkerTaskNode {
     fn at_sim_start(&self) {
@@ -125,7 +116,7 @@ impl Object for WorkerTaskNode {
         });
     }
 
-    fn receive_from(&self, msg: Message, gate: PtrObj<PointToPointDevice>) {
+    fn receive_from(&self, msg: Message) {
         self.tx.try_send(msg).unwrap();
     }
 }
@@ -140,13 +131,10 @@ fn mutiple_active_tasks() {
     let mut sim = Sim::new(());
     let root = sim
         .xnode("root")
-        .attach("", MutipleTasksHandler::default().into())
+        .attach(MutipleTasksHandler::default())
         .finish();
 
-    let handler = root
-        .get_object::<MutipleTasksHandler>()
-        .unwrap()
-        .as_handler();
+    let handler = root.get_unique::<MutipleTasksHandler>().unwrap();
 
     let mut rt = sim.seeded(123).build();
 
@@ -171,20 +159,22 @@ fn mutiple_active_tasks() {
 
 #[derive(Default)]
 struct MutipleTasksHandler {
-    handles: JoinSet<()>,
-    sender: Option<Sender<Message>>,
+    handles: Mutex<JoinSet<()>>,
+    sender: OnceLock<Sender<Message>>,
     result: Arc<AtomicUsize>,
 }
 
-impl Handler for MutipleTasksHandler {
-    fn at_sim_start(&mut self, _: ProcessingCtx) {
+unsafe impl Sync for MutipleTasksHandler {}
+
+impl Object for MutipleTasksHandler {
+    fn at_sim_start(&self) {
         let (txa, mut rxa) = mpsc::channel::<Message>(8);
         let (txb, mut rxb) = mpsc::channel(8);
         let (txc, mut rxc) = mpsc::channel(8);
 
         let result = self.result.clone();
 
-        self.handles.spawn(async move {
+        self.handles.lock().spawn(async move {
             while let Some(v) = rxa.recv().await {
                 let k = v.header.kind;
                 txb.send(v).await.unwrap();
@@ -196,7 +186,7 @@ impl Handler for MutipleTasksHandler {
             }
         });
 
-        self.handles.spawn(async move {
+        self.handles.lock().spawn(async move {
             while let Some(v) = rxb.recv().await {
                 let k = v.header.kind;
                 txc.send(v).await.unwrap();
@@ -208,7 +198,7 @@ impl Handler for MutipleTasksHandler {
             }
         });
 
-        self.handles.spawn(async move {
+        self.handles.lock().spawn(async move {
             while let Some(v) = rxc.recv().await {
                 let k = v.header.kind;
                 result.fetch_add(v.header.id as usize, std::sync::atomic::Ordering::SeqCst);
@@ -219,22 +209,22 @@ impl Handler for MutipleTasksHandler {
             }
         });
 
-        self.sender = Some(txa);
+        self.sender.set(txa).unwrap();
     }
 
-    fn at_sim_end(&mut self, _: ProcessingCtx) -> Result<(), Error> {
-        for i in 0..self.handles.len() {
+    fn at_sim_end(&self) -> Result<(), Error> {
+        let l = self.handles.lock().len();
+        for i in 0..l {
             assert!(
-                self.handles.try_join_next().is_some(),
+                self.handles.lock().try_join_next().is_some(),
                 "Failed to join {i}-th handle"
             );
         }
         Ok(())
     }
 
-    fn receive(&self, _: ProcessingCtx, msg: Message) -> Result<(), Error> {
-        self.sender.as_ref().unwrap().try_send(msg).unwrap();
-        Ok(())
+    fn receive_from(&self, msg: Message) {
+        self.sender.get().unwrap().try_send(msg).unwrap();
     }
 }
 
@@ -247,12 +237,9 @@ fn one_node_timers() {
     // des::tracing::init();
 
     let mut sim = Sim::new(());
-    let root = sim
-        .xnode("root")
-        .attach("", TimerSleepHandler.into())
-        .finish();
+    let root = sim.xnode("root").attach(TimerSleepHandler).finish();
 
-    let handler = root.get_object::<TimerSleepHandler>().unwrap().as_handler();
+    let handler = root.get_unique::<TimerSleepHandler>().unwrap();
 
     let mut rt = sim.seeded(123).build();
 
@@ -276,8 +263,8 @@ fn one_node_timers() {
 
 struct TimerSleepHandler;
 
-impl Handler for TimerSleepHandler {
-    fn receive(&self, _: ProcessingCtx, msg: Message) -> Result<(), Error> {
+impl Object for TimerSleepHandler {
+    fn receive_from(&self, msg: Message) {
         tokio::spawn(async move {
             tracing::debug!("recv msg: {msg}");
             let wait_time = msg.header.kind as u64;
@@ -294,7 +281,6 @@ impl Handler for TimerSleepHandler {
                 msg.header.id
             );
         });
-        Ok(())
     }
 }
 
@@ -305,12 +291,9 @@ impl Handler for TimerSleepHandler {
 #[serial]
 fn one_module_delayed_recv() {
     let mut sim = Sim::new(());
-    let root = sim
-        .xnode("root")
-        .attach("", TimerSleepHandler.into())
-        .finish();
+    let root = sim.xnode("root").attach(TimerSleepHandler).finish();
 
-    let handler = root.get_object::<TimerSleepHandler>().unwrap().as_handler();
+    let handler = root.get_unique::<TimerSleepHandler>().unwrap();
 
     let mut rt = sim.seeded(123).build();
 
@@ -337,11 +320,11 @@ fn one_module_delayed_recv() {
 #[serial]
 fn mutiple_module_delayed_recv() {
     let mut rt = Sim::new(());
-    let a = rt.xnode("a").attach("", TimerSleepHandler.into()).finish();
-    let b = rt.xnode("b").attach("", TimerSleepHandler.into()).finish();
+    let a = rt.xnode("a").attach(TimerSleepHandler).finish();
+    let b = rt.xnode("b").attach(TimerSleepHandler).finish();
 
-    let gate_a = a.get_object::<TimerSleepHandler>().unwrap().as_handler();
-    let gate_b = b.get_object::<TimerSleepHandler>().unwrap().as_handler();
+    let gate_a = a.get_unique::<TimerSleepHandler>().unwrap();
+    let gate_b = b.get_unique::<TimerSleepHandler>().unwrap();
 
     let mut rt = rt.seeded(123).build();
 
@@ -385,17 +368,11 @@ fn mutiple_module_delayed_recv() {
 #[serial]
 fn semaphore_in_waiting_task() {
     let mut sim = Sim::new(());
-    let a = sim
-        .xnode("a")
-        .attach("", SemaphoreModule::default().into())
-        .finish();
-    let b = sim
-        .xnode("b")
-        .attach("", SemaphoreModule::default().into())
-        .finish();
+    let a = sim.xnode("a").attach(SemaphoreModule::default()).finish();
+    let b = sim.xnode("b").attach(SemaphoreModule::default()).finish();
 
-    let gate_a = a.get_object::<SemaphoreModule>().unwrap().as_handler();
-    let gate_b = b.get_object::<SemaphoreModule>().unwrap().as_handler();
+    let gate_a = a.get_unique::<SemaphoreModule>().unwrap();
+    let gate_b = b.get_unique::<SemaphoreModule>().unwrap();
 
     let mut rt = sim.seeded(123).build();
 
@@ -434,7 +411,7 @@ fn semaphore_in_waiting_task() {
 
 struct SemaphoreModule {
     semaphore: Arc<Semaphore>,
-    handle: Option<JoinHandle<()>>,
+
     result: Arc<AtomicBool>,
 }
 
@@ -442,27 +419,26 @@ impl Default for SemaphoreModule {
     fn default() -> Self {
         Self {
             semaphore: Arc::new(Semaphore::new(0)),
-            handle: None,
+
             result: Arc::new(AtomicBool::new(false)),
         }
     }
 }
 
-impl Handler for SemaphoreModule {
-    fn at_sim_start(&mut self, _: ProcessingCtx) {
+impl Object for SemaphoreModule {
+    fn at_sim_start(&self) {
         let sem = self.semaphore.clone();
         let res = self.result.clone();
-        self.handle = Some(tokio::spawn(async move {
+        tokio::spawn(async move {
             let premit = sem.acquire_many(5).await.unwrap();
             println!("[{}] Aquired semaphore", SimTime::now());
             res.fetch_or(true, std::sync::atomic::Ordering::SeqCst);
             drop(premit)
-        }));
+        });
     }
 
-    fn receive(&self, _: ProcessingCtx, msg: Message) -> Result<(), Error> {
+    fn receive_from(&self, msg: Message) {
         self.semaphore.add_permits(msg.header.kind as usize);
-        Ok(())
     }
 }
 
@@ -472,7 +448,7 @@ fn async_time_sleep_far_future() {
     let mut sim = Sim::new(());
     sim.xnode_simple(
         "alice",
-        AsyncHandler::new(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             assert_eq!(SimTime::now(), 0.0);
             time::sleep_until(10.0.into()).await;
             assert_eq!(SimTime::now(), 10.0);
@@ -498,7 +474,7 @@ fn async_time_sleep_select() {
     let mut sim = Sim::new(());
     sim.xnode_simple(
         "alice",
-        AsyncHandler::new(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             println!("sleep");
             tokio::select! {
                 _ = time::sleep(Duration::from_secs(10)) => unreachable!(),
@@ -520,7 +496,7 @@ fn async_time_sleep_reset() {
     let mut sim = Sim::new(());
     sim.xnode_simple(
         "alice",
-        AsyncHandler::new(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             let sleep = time::sleep(Duration::from_secs(5));
             tokio::pin!(sleep);
 
@@ -542,7 +518,7 @@ fn async_time_timeout() {
     let mut sim = Sim::new(());
     sim.xnode_simple(
         "alice",
-        AsyncHandler::new(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             let result: Result<i32, time::error::Elapsed> =
                 time::timeout(Duration::from_secs(10), std::future::pending()).await;
             assert!(result.is_err());
@@ -582,7 +558,7 @@ fn async_time_timeout_far_future() {
     let mut sim = Sim::new(());
     sim.xnode_simple(
         "alice",
-        AsyncHandler::new(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             // add a sleep to get a nonempty sim
             time::sleep(Duration::from_secs(42)).await;
 
@@ -606,7 +582,7 @@ fn async_time_interval() {
     let mut sim = Sim::new(());
     sim.xnode_simple(
         "alice",
-        AsyncHandler::new(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             // (0) No missed ticks
             let counter = Arc::new(AtomicUsize::new(0));
 
@@ -639,7 +615,7 @@ fn async_time_interval_missed_tick_behaviour() {
     let mut sim = Sim::new(());
     sim.xnode_simple(
         "burst",
-        AsyncHandler::new(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             // (0) No missed ticks
             let mut interval = time::interval(Duration::from_secs(1));
             interval.set_missed_tick_behavior(MissedTickBehavior::Burst);
@@ -657,7 +633,7 @@ fn async_time_interval_missed_tick_behaviour() {
 
     sim.xnode_simple(
         "delay",
-        AsyncHandler::new(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             // (0) No missed ticks
             let mut interval = time::interval(Duration::from_secs(1));
             interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -681,7 +657,7 @@ fn async_time_interval_missed_tick_behaviour() {
 
     sim.xnode_simple(
         "skip",
-        AsyncHandler::new(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             // (0) No missed ticks
             let mut interval = time::interval_at(0.0.into(), Duration::from_secs(1));
             interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -772,7 +748,7 @@ fn async_time_interval_missed_tick_behaviour() {
 //         let tx1 = tx.clone();
 //         sim.node(
 //             format!("alice-{i}"),
-//             AsyncHandler::new(move |_| {
+//             AsyncObjectHandler::new(move |_| {
 //                 let tx1 = tx1.clone();
 //                 async move {
 //                     tx1.send((i, "pre")).unwrap();
@@ -816,7 +792,7 @@ fn async_time_interval_missed_tick_behaviour() {
 //     sim.set_default_unwind_behavior(cfg);
 //     sim.node(
 //         "alice",
-//         AsyncHandler::once(move |_| async move {
+//         AsyncObjectHandler::once(move |_| async move {
 //             assert_eq!(current().unwind_behaviour(), cfg);
 //             sleep(Duration::from_secs(1)).await;
 //             panic!("Huh something went wrong");
@@ -828,7 +804,7 @@ fn async_time_interval_missed_tick_behaviour() {
 //     let counter2 = counter.clone();
 //     sim.node(
 //         "bob",
-//         AsyncHandler::once(move |_| async move {
+//         AsyncObjectHandler::once(move |_| async move {
 //             loop {
 //                 sleep(Duration::from_secs_f64(0.4)).await;
 //                 counter.fetch_add(1, Ordering::SeqCst);

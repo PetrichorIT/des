@@ -13,19 +13,35 @@ use crate::{
         Node, Object,
         proc::{Harness, NodeActiveGuard},
     },
+    runtime::NodeEventKind,
 };
 
 // # Main API
 
 impl Node {
+    pub(crate) fn handle_node_scope(self: &Arc<Self>, _kind: NodeEventKind) {
+        let guard = NodeActiveGuard::activate(self);
+        self.driver_wakup_handles();
+
+        for leaf in self.get_all::<dyn Object>() {
+            self.set_activation(leaf.owner);
+            let (tasks, rt) = self.get_tokio(leaf.owner);
+
+            tasks.block_on(&rt, async {
+                yield_now().await;
+            });
+        }
+
+        self.finish(guard);
+    }
+
     pub(crate) fn at_sim_start(self: &Arc<Self>) {
         let guard = NodeActiveGuard::activate(self);
         self.driver_wakup_handles();
 
-        let (tasks, rt) = self.get_tokio();
-
         for leaf in self.get_all::<dyn Object>() {
             self.set_activation(leaf.owner);
+            let (tasks, rt) = self.get_tokio(leaf.owner);
 
             tasks.block_on(&rt, async {
                 let handler = leaf;
@@ -42,11 +58,10 @@ impl Node {
         let guard = NodeActiveGuard::activate(self);
         self.driver_wakup_handles();
 
-        let (tasks, rt) = self.get_tokio();
-
         let mut errors = Vec::<Error>::new();
         for leaf in self.get_all::<dyn Object>() {
             self.set_activation(leaf.owner);
+            let (tasks, rt) = self.get_tokio(leaf.owner);
 
             let err = tasks
                 .block_on(&rt, async {
@@ -78,10 +93,12 @@ impl Node {
 impl Node {
     fn join_all_at_sim_end(&self, _guard: &NodeActiveGuard) -> Result<(), Vec<Error>> {
         let mut error = self.try_join_all().err().unwrap_or_default();
+        let path = self.path();
         for _ in self.table.write().proc.joining.drain(..) {
-            error.push(Error::new_current(ErrorKind::JoinError(
-                JoinErrorKind::NotFinished,
-            )));
+            error.push(Error::new(
+                path.clone(),
+                ErrorKind::JoinError(JoinErrorKind::NotFinished),
+            ));
         }
 
         if error.is_empty() { Ok(()) } else { Err(error) }

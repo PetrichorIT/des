@@ -12,7 +12,7 @@ use des::{
     ErrorKind, Sim,
     message::Message,
     p2p::{PointToPointChannelMetrics, send},
-    runtime::handlers::AsyncHandler,
+    runtime::handlers::AsyncObjectHandler,
     time::{Duration, SimTime, sleep},
 };
 use serial_test::serial;
@@ -26,7 +26,7 @@ fn builder_async_fn_quasai_sync() {
     let mut sim = Sim::new(());
     sim.xnode_simple(
         "alice",
-        AsyncHandler::new(move |_| {
+        AsyncObjectHandler::new(move |_| {
             let d2 = d2.clone();
             async move {
                 d2.store(true, Ordering::SeqCst);
@@ -48,7 +48,7 @@ fn builder_async_fn_sleep() {
     let mut sim = Sim::new(());
     sim.xnode_simple(
         "alice",
-        AsyncHandler::new(move |_| {
+        AsyncObjectHandler::new(move |_| {
             let t2 = t2.clone();
             async move {
                 sleep(Duration::from_secs(10)).await;
@@ -69,19 +69,17 @@ fn builder_async_fn_message_recv() {
     let c2 = counter.clone();
 
     let mut sim = Sim::new(());
-    let alice = sim
-        .xnode_simple(
-            "alice",
-            AsyncHandler::new(move |mut rx| {
-                let c2 = c2.clone();
-                async move {
-                    while let Some(msg) = rx.recv().await {
-                        c2.fetch_add(msg.header.id, Ordering::SeqCst);
-                    }
+    let alice = sim.xnode_simple(
+        "alice",
+        AsyncObjectHandler::new(move |mut rx| {
+            let c2 = c2.clone();
+            async move {
+                while let Some(msg) = rx.recv().await {
+                    c2.fetch_add(msg.header.id, Ordering::SeqCst);
                 }
-            }),
-        )
-        .as_handler();
+            }
+        }),
+    );
 
     let mut rt = sim.seeded(123).build();
     rt.schedule_message_to(Message::default().with_id(1), alice.clone(), 1.0.into());
@@ -95,13 +93,15 @@ fn builder_async_fn_message_recv() {
 #[test]
 #[serial]
 fn builder_async_fn_channeled() {
+    // des::tracing::init();
+
     let counter = Arc::new(AtomicU16::new(0));
     let c2 = counter.clone();
 
     let mut sim = Sim::new(());
     let tx = sim.xnode_simple(
         "tx",
-        AsyncHandler::new(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             for i in 0..16 {
                 sleep(Duration::from_secs(i)).await;
                 let _ = send(Message::default().with_id(i as u16), "port");
@@ -110,7 +110,7 @@ fn builder_async_fn_channeled() {
     );
     let rx = sim.xnode_simple(
         "rx",
-        AsyncHandler::new(move |mut rx| {
+        AsyncObjectHandler::new(move |mut rx| {
             let c2 = c2.clone();
             async move {
                 while let Some(msg) = rx.recv().await {
@@ -141,7 +141,7 @@ fn builder_async_failable() {
     let mut sim = Sim::new(());
     sim.xnode_simple(
         "alice",
-        AsyncHandler::failable(|_| async move {
+        AsyncObjectHandler::failable(|_| async move {
             if false {
                 return Err(io::Error::new(io::ErrorKind::Other, "other"));
             }
@@ -158,7 +158,7 @@ fn builder_async_failable_with_fail() {
     let mut sim = Sim::new(());
     sim.xnode_simple(
         "alice",
-        AsyncHandler::failable(|_| async move {
+        AsyncObjectHandler::failable(|_| async move {
             if true {
                 return Err(io::Error::new(io::ErrorKind::Other, "other"));
             }
@@ -167,10 +167,11 @@ fn builder_async_failable_with_fail() {
         }),
     );
     let v = sim.build().run();
+
     assert!(matches!(
         v.error.unwrap()[0].kind,
-        ErrorKind::ModulePanic(_)
-    ));
+        ErrorKind::ModuleFailed(_)
+    ),);
 }
 
 #[test]
@@ -179,7 +180,7 @@ fn builder_async_no_join() {
     let mut sim = Sim::new(());
     sim.xnode_simple(
         "alice",
-        AsyncHandler::new(|_| async move { std::future::pending().await }),
+        AsyncObjectHandler::new(|_| async move { std::future::pending().await }),
     );
 
     let _ = sim.seeded(123).build().run();
@@ -191,7 +192,7 @@ fn builder_async_require_join() {
     let mut sim = Sim::new(());
     sim.xnode_simple(
         "alice",
-        AsyncHandler::io(|_| async move { std::future::pending().await }).require_join(),
+        AsyncObjectHandler::new(|_| async move { std::future::pending().await }).require_join(),
     );
 
     let v = sim.seeded(123).build().run();
@@ -204,7 +205,7 @@ fn builder_async_require_join() {
 //     static COUNTER: AtomicUsize = AtomicUsize::new(0);
 //
 //     let mut sim = Sim::new(());
-//     let software = AsyncHandler::io(|_| async move {
+//     let software = AsyncObjectHandler::io(|_| async move {
 //         COUNTER.fetch_add(1, Ordering::SeqCst);
 //
 //         des::time::sleep(Duration::from_secs(10)).await;

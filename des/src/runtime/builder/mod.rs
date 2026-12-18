@@ -1,3 +1,24 @@
+//! # Defining aggregated objects
+//!
+//! | What | Implement on | Required? |
+//! |---|---|---|
+//! | [`Object`] | `T` | Yes |
+//! | `Send + Sync + 'static` | `T` | Yes |
+//! | Your interface trait | [`Obj<T>`] | Once per interface and type |
+//! | [`Query`] | `dyn Interface` | Once per interface, with `View = Self` |
+//! | [`Query`] | `T` or [`Obj<T>`] | Never by hand: every `T: Object` has it |
+//! | Helpers without aggregate access | `T` (inherent `impl`) | Optional |
+//! | Helpers needing `this()` | Extension trait on [`Obj<T>`] | Optional |
+//!
+//! # Rules
+//!
+//! 1. Register every interface in [`Object::interfaces`]. Implementing it is not enough.
+//! 2. Do not register the concrete type. The framework does that.
+//! 3. Query by the user type: `get_all::<Ethernet>()`, not `Obj<Ethernet>`.
+//! 4. Do not store a `Ptr` or `Arc<Aggregate>` to your own aggregate: it leaks.
+//! 5. Use interior mutability (atomics, `Mutex`) for mutable state.
+//!
+
 #[cfg(feature = "cqueue")]
 use std::time::Duration;
 use std::{fmt, fs, io, ops::Deref, path::Path, sync::Arc};
@@ -316,7 +337,7 @@ impl<A> SimBuilder<A> {
     /// ```
     /// # use des::prelude::*;
     /// # struct SomeModule;
-    /// # impl Handler for SomeModule {}
+    /// # impl Object for SomeModule {}
     /// let mut sim = Sim::new(());
     /// sim.xnode_simple("alice", SomeModule);
     /// sim.xnode_simple("bob", SomeModule);

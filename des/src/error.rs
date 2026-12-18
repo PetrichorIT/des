@@ -97,6 +97,8 @@ pub enum ErrorKind {
     ModuleNotFound(String),
     /// An error that occurs when a simulation object panicked.
     ModulePanic(Box<dyn Any + Send + 'static>),
+    /// An error that occurs when a simulation object panicked.
+    ModuleFailed(Box<dyn StdError + Send + Sync>),
     /// A property error.
     PropParsingError(Box<dyn StdError + Send + Sync>),
     /// A property error.

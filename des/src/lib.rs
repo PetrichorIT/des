@@ -99,6 +99,7 @@ pub mod module;
 pub mod node;
 pub mod p2p;
 pub mod processing;
+pub mod signal;
 pub mod statistics;
 pub mod topology;
 

@@ -22,8 +22,19 @@
 //! to preserve existing back-links. All relevant operations should be performed through
 //! newest aggregate `root()` using the `read()` helper.
 //!
+//! # Implemenating traits
+//!
+//! | What | Implement on | Required? |
+//! |---|---|---|
+//! | [`Object`] | `T` | Yes |
+//! | `Send + Sync + 'static` | `T` | Yes |
+//! | Your interface trait | [`Obj<T>`] | Once per interface and type |
+//! | [`Query`] | `dyn Interface` | Once per interface, with `View = Self` |
+//! | [`Query`] | `T` or [`Obj<T>`] | Never by hand: every `T: Object` has it |
+//! | Helpers without aggregate access | `T` (inherent `impl`) | Optional |
+//! | Helpers needing `this()` | Extension trait on [`Obj<T>`] | Optional |
 
-use std::any::{Any, TypeId};
+use std::any::{Any, TypeId, type_name};
 use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::fmt::{Debug, Display};
@@ -38,7 +49,6 @@ use tokio::task::{JoinHandle, LocalSet};
 
 use crate::message::Message;
 use crate::module::{Props, UnwindBehaviour};
-use crate::p2p::PointToPointDevice;
 use crate::runtime::Globals;
 use crate::time::Driver;
 use crate::{Error, ObjectPath, random};
@@ -55,7 +65,7 @@ pub use self::api::*;
 type AnyBox = Box<dyn Any + Send + Sync>;
 
 /// A pointer to an concrete type.
-pub type PtrObj<T: ?Sized + Object> = Ptr<Obj<T>>;
+pub type PtrObj<T> = Ptr<Obj<T>>;
 /// A pointer to the node, not just some aggreagted object.
 pub type NodePtr = Arc<Node>;
 
@@ -69,8 +79,11 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 static MERGE: Mutex<()> = Mutex::new(());
 
 /// The unique identifier for a node
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ObjUID(u64);
+#[derive(Clone, Copy)]
+pub struct ObjUID {
+    uid: u64,
+    type_name: &'static str,
+}
 
 /// A backlink to enable an `Obj<T>` to find its containing `Ptr<Obj<T>>`.
 /// Uses the UID and a backlink to the node aggregate to get the ref.
@@ -140,7 +153,8 @@ struct Table {
 #[derive(Debug)]
 struct Proc {
     activation: Option<ObjUID>,
-    tasks: Arc<LocalSet>,
+    tasks: HashMap<u64, Arc<LocalSet>>,
+
     rt: LazyCell<Arc<Runtime>>,
     driver: Option<Driver>,
     joining: Vec<JoinHandle<()>>,
@@ -174,7 +188,7 @@ impl Default for Proc {
     fn default() -> Self {
         Self {
             activation: None,
-            tasks: Arc::default(),
+            tasks: HashMap::default(),
             rt: LazyCell::new(|| {
                 #[allow(unused_mut)]
                 let mut builder = Builder::new_current_thread();
@@ -308,8 +322,7 @@ pub trait Object: Send + Sync + 'static {
     ///     /* ... */
     ///
     ///     fn at_sim_start(&self) {
-    ///         self.config = fetch_config("https://mysimconfig.com/simrun1", current().path());
-    ///         self.records.clear();
+    ///         // Do something
     ///     }
     /// }
     /// ```
@@ -325,8 +338,9 @@ pub trait Object: Send + Sync + 'static {
         Ok(())
     }
 
-    fn receive_from(&self, msg: Message, gate: PtrObj<PointToPointDevice>) {
-        let _ = (msg, gate);
+    ///
+    fn receive_from(&self, msg: Message) {
+        let _ = msg;
     }
 }
 
@@ -367,7 +381,7 @@ impl Node {
 
     /// Run f on the live table. `forward` is only set under the write lock,
     /// so checking it while holding a lock is race-free.
-    fn read<R>(self: &Arc<Self>, f: impl Fn(&Arc<Self>, &Table) -> R) -> R {
+    fn read<R>(self: &Arc<Self>, f: impl FnOnce(&Arc<Self>, &Table) -> R) -> R {
         let mut cur = self.clone();
         loop {
             cur = cur.root();
@@ -400,7 +414,10 @@ impl Node {
 
         // (1.3) Get an UID and set the backlink ID info
         let obj = Raw(NonNull::from(&*r.obj));
-        let owner = ObjUID(NEXT_ID.fetch_add(1, Ordering::Relaxed));
+        let owner = ObjUID {
+            uid: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            type_name: type_name::<C>(),
+        };
         link.id.set(owner).expect("new link");
 
         // (2) Register in node
@@ -487,10 +504,13 @@ impl Node {
     }
 
     /// Gets the first object with a view matching the query.
-    pub fn get_first<Q: Query + ?Sized>(self: &Arc<Self>) -> Option<Ptr<Q::View>> {
-        self.read(|agg, t| {
+    pub fn get_first_by<Q: Query + ?Sized>(
+        self: &Arc<Self>,
+        closure: impl FnMut(&Ptr<Q::View>) -> bool,
+    ) -> Option<Ptr<Q::View>> {
+        self.read(move |agg, t| {
             let views = t.views.get(&TypeId::of::<Q::View>()).into_iter().flatten();
-            views.filter_map(|v| agg.ptr(v)).next()
+            views.filter_map(|v| agg.ptr(v)).filter(closure).next()
         })
     }
 
@@ -504,21 +524,38 @@ impl Node {
         )
     }
 
+    /// Some only if exactly one object is viewable as U.
+    pub fn get_active<Q: Query + ?Sized>(self: &Arc<Self>) -> Option<Ptr<Q::View>> {
+        self.read(|agg, t| {
+            let view =
+                t.views.get(&TypeId::of::<Q::View>())?.iter().find(|v| {
+                    Some(v.owner.uid) == agg.table.read().proc.activation.map(|v| v.uid)
+                })?;
+            agg.ptr(view)
+        })
+    }
+
     fn find<U: ?Sized + Send + Sync + 'static>(self: &Arc<Self>, owner: ObjUID) -> Option<Ptr<U>> {
         self.read(|agg, t| {
             let v = t
                 .views
                 .get(&TypeId::of::<U>())?
                 .iter()
-                .find(|v| v.owner == owner)?;
+                .find(|v| v.owner.uid == owner.uid)?;
             agg.ptr(v)
         })
     }
 }
 
 impl<T: ?Sized> Ptr<T> {
+    /// A equality not based on the deref `T` but the identity
+    /// of the object itself
     pub fn ptr_eq(&self, other: &Self) -> bool {
-        self.obj.0 == other.obj.0
+        self.owner.uid == other.owner.uid
+    }
+
+    pub(super) fn id(&self) -> ObjUID {
+        self.owner
     }
 
     /// View the same object as U.
@@ -532,8 +569,11 @@ impl<T: ?Sized> Ptr<T> {
     }
 
     /// Gets the first object with a view matching the query.
-    pub fn get_first<Q: Query + ?Sized>(self: &Arc<Self>) -> Option<Ptr<Q::View>> {
-        self.agg.get_first::<Q>()
+    pub fn get_first_by<Q: Query + ?Sized>(
+        self: &Arc<Self>,
+        closure: impl FnMut(&Ptr<Q::View>) -> bool,
+    ) -> Option<Ptr<Q::View>> {
+        self.agg.get_first_by::<Q>(closure)
     }
 
     /// Some only if exactly one object is viewable as U.
@@ -556,12 +596,22 @@ impl<T: Object> Obj<T> {
         self.link.node_backlink.lock().unwrap().upgrade()
     }
 
-    /// None inside `interfaces`, or once the aggregate is gone.
+    ///  Ptr to self
     pub fn this(&self) -> Ptr<Obj<T>> {
         self.try_this().expect("no this")
     }
 
+    /// None inside `interfaces`, or once the aggregate is gone.
     pub fn try_this(&self) -> Option<Ptr<Obj<T>>> {
         self.node()?.find(*self.link.id.get()?)
+    }
+}
+
+impl Debug for ObjUID {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ObjUID")
+            .field(&self.uid)
+            .field(&self.type_name)
+            .finish()
     }
 }

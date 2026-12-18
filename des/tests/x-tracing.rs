@@ -1,4 +1,4 @@
-use des::{Sim, runtime::handlers::AsyncHandler, tracing::format};
+use des::{Sim, runtime::handlers::AsyncObjectHandler, tracing::format};
 use tracing::{Instrument, Level, level_filters::LevelFilter, span, subscriber::with_default};
 
 use std::{
@@ -88,14 +88,14 @@ fn scope_regognition() {
         let mut sim = Sim::new(());
         sim.xnode_simple(
             "a",
-            AsyncHandler::new(|_| async {
+            AsyncObjectHandler::new(|_| async {
                 tracing::info!("node(a) says(1) at(0s)");
                 tracing::error!("node(a) says(2) at(0s)");
             }),
         );
         sim.xnode_simple(
             "a.b",
-            AsyncHandler::new(|_| async {
+            AsyncObjectHandler::new(|_| async {
                 tracing::trace!("node(b) says(1) at(0s)");
             }),
         );
@@ -123,7 +123,7 @@ fn time_regognition() {
         let mut sim = Sim::new(());
         sim.xnode_simple(
             "a",
-            AsyncHandler::new(|_| async {
+            AsyncObjectHandler::new(|_| async {
                 tracing::info!("node(a) says(1) at(0s)");
                 des::time::sleep(std::time::Duration::from_secs(5)).await;
                 tracing::error!("node(a) says(2) at(5s)");
@@ -131,7 +131,7 @@ fn time_regognition() {
         );
         sim.xnode_simple(
             "a.b",
-            AsyncHandler::new(|_| async {
+            AsyncObjectHandler::new(|_| async {
                 tracing::trace!("node(b) says(1) at(0s)");
             }),
         );
@@ -159,7 +159,7 @@ fn span_regognition() {
         let mut sim = Sim::new(());
         sim.xnode_simple(
             "a",
-            AsyncHandler::new(|_| {
+            AsyncObjectHandler::new(|_| {
                 async {
                     tracing::info!("node(a) says(1) at(0s)");
                 }
@@ -168,7 +168,7 @@ fn span_regognition() {
         );
         sim.xnode_simple(
             "a.b",
-            AsyncHandler::new(|_| async {
+            AsyncObjectHandler::new(|_| async {
                 tracing::trace!("node(b) says(1) at(0s)");
             }),
         );
@@ -201,7 +201,7 @@ fn multi_span_regognition() {
         let mut sim = Sim::new(());
         sim.xnode_simple(
             "a",
-            AsyncHandler::new(|_| {
+            AsyncObjectHandler::new(|_| {
                 async {
                     say_hello().await;
                 }
@@ -210,7 +210,7 @@ fn multi_span_regognition() {
         );
         sim.xnode_simple(
             "a.b",
-            AsyncHandler::new(|_| {
+            AsyncObjectHandler::new(|_| {
                 async {
                     tracing::trace!("node(b) says(1) at(0s)");
                 }
@@ -241,7 +241,7 @@ fn with_ansi() {
         let mut sim = Sim::new(());
         sim.xnode_simple(
             "a",
-            AsyncHandler::new(|_| async { tracing::info!("Hello World!") }),
+            AsyncObjectHandler::new(|_| async { tracing::info!("Hello World!") }),
         );
 
         let _ = sim.seeded(123).build().run();

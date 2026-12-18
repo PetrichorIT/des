@@ -26,6 +26,7 @@ impl<T> Mutex<T> {
         self.locked.load(Ordering::SeqCst)
     }
 
+    #[track_caller]
     pub fn lock(&self) -> MutexGuard<'_, T> {
         MutexGuard::new(self)
     }
@@ -39,6 +40,7 @@ pub struct MutexGuard<'a, T> {
 }
 
 impl<'a, T> MutexGuard<'a, T> {
+    #[track_caller]
     fn new(inner: &'a Mutex<T>) -> Self {
         let lock_failed = inner
             .locked

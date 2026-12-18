@@ -3,7 +3,7 @@ use crate::{
     ObjectPath,
     channel::SendError,
     message::{Message, MessageBody},
-    node::{Node, Obj, Object, Ptr, PtrObj},
+    node::{Node, Obj, Object, Ptr, PtrObj, current},
     time::SimTime,
 };
 use std::{cell::RefCell, collections::VecDeque, fmt::Debug, sync::Arc, time::Duration};
@@ -17,7 +17,7 @@ pub use self::helper::*;
 /// A P2P network adapter
 pub struct PointToPointDevice {
     key: String,
-    dispatch: RefCell<Option<Ptr<dyn Object>>>,
+    dispatch_ptr: RefCell<Option<Ptr<dyn Object>>>,
     conn: RefCell<Option<Connection>>,
 }
 
@@ -71,7 +71,7 @@ impl PointToPointDevice {
         PointToPointDevice {
             key,
             conn: RefCell::new(None),
-            dispatch: RefCell::new(None),
+            dispatch_ptr: RefCell::new(None),
         }
     }
 }
@@ -170,8 +170,8 @@ impl PtrObj<PointToPointDevice> {
         let lhs = l.add(PointToPointDevice::create_gate("gate/local".to_owned()));
         let rhs = r.add(PointToPointDevice::create_gate("gate/local".to_owned()));
 
-        *lhs.dispatch.borrow_mut() = Some(local_handler);
-        *rhs.dispatch.borrow_mut() = Some(remote_handler);
+        *lhs.dispatch_ptr.borrow_mut() = Some(local_handler);
+        *rhs.dispatch_ptr.borrow_mut() = Some(remote_handler);
         lhs.connect_with(&rhs, metrics);
         (lhs, rhs)
     }
@@ -181,6 +181,16 @@ impl PtrObj<PointToPointDevice> {
 // bundle queue and limit in one data-structure
 
 impl Obj<PointToPointDevice> {
+    /// The local dispatch of the point to point device
+    pub fn dispatch_ptr(&self) -> Option<Ptr<dyn Object>> {
+        self.dispatch_ptr.borrow().clone()
+    }
+
+    /// Sets the local dispatch of the point to point device
+    pub fn set_dispatch_ptr(&self, reader: Ptr<dyn Object>) {
+        self.dispatch_ptr.borrow_mut().replace(reader);
+    }
+
     /// Returns the peered network device
     pub fn peer(&self) -> Option<PtrObj<PointToPointDevice>> {
         self.conn.borrow().as_ref().map(|v| v.remote.clone())
@@ -190,10 +200,13 @@ impl Obj<PointToPointDevice> {
     fn send_start(&self, msg: Message, now: SimTime) -> Result<(), SendError> {
         let mut conn = self.conn.borrow_mut();
         let Some(conn) = conn.as_mut() else {
-            return Err(SendError {
-                msg,
-                reason: "not connected".into(),
-            });
+            tracing::info!("sending onnected gate");
+            self.dispatch_ptr
+                .borrow()
+                .as_ref()
+                .expect("no gate dispatch set")
+                .schedule_activation(move |v| v.receive_from(msg));
+            return Ok(());
         };
 
         if let Some(busy_till) = conn.busy_till
@@ -248,13 +261,15 @@ impl Obj<PointToPointDevice> {
         }
     }
 
-    fn on_receive(&self, msg: Message) {
-        let this = self.this();
-        self.dispatch
+    fn on_receive(&self, mut msg: Message) {
+        msg.header.last_device = Some(self.this());
+
+        tracing::trace!("receive packet");
+        self.dispatch_ptr
             .borrow()
             .as_ref()
-            .unwrap()
-            .execute(move |v| v.receive_from(msg, this))
+            .expect("no gate dispatch set")
+            .execute(move |v| v.receive_from(msg))
     }
 }
 
@@ -311,7 +326,20 @@ impl Debug for PointToPointDevice {
     }
 }
 
-impl Object for PointToPointDevice {}
+impl Object for PointToPointDevice {
+    fn at_sim_start(&self) {
+        if self.dispatch_ptr.borrow().is_none() {
+            let Some(handler) =
+                current().get_first_by::<dyn Object>(|v| v.cast::<PointToPointDevice>().is_none())
+            else {
+                return;
+            };
+
+            tracing::trace!("setting auto-dispatch {:?}", handler.id(),);
+            self.dispatch_ptr.borrow_mut().replace(handler);
+        }
+    }
+}
 
 unsafe impl Send for PointToPointDevice {}
 unsafe impl Sync for PointToPointDevice {}
@@ -367,10 +395,10 @@ mod tests {
     #[derive(Debug, Default)]
     struct ReceiveAndCount(AtomicUsize);
     impl Object for ReceiveAndCount {
-        // fn receive(&self, _: ProcessingCtx, _: Message) -> Result<(), Error> {
-        //     self.0.fetch_add(1, Ordering::SeqCst);
-        //     Ok(())
-        // }
+        fn receive_from(&self, _msg: Message) {
+            println!("rec");
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     #[test]
@@ -383,7 +411,14 @@ mod tests {
             .attach(ReceiveAndCount::default())
             .finish();
 
-        alice.create_gate("gate");
+        let ga = alice.create_gate("gate");
+        ga.set_dispatch_ptr(
+            alice
+                .get_unique::<ReceiveAndCount>()
+                .unwrap()
+                .cast::<dyn Object>()
+                .unwrap(),
+        );
 
         let bob = sim.xnode_simple("bob", SendOnceReceiveCount::default());
 
@@ -391,7 +426,7 @@ mod tests {
 
         let res = sim.build().run().assert_no_err();
         assert_eq!(
-            0,
+            1,
             alice
                 .get_unique::<ReceiveAndCount>()
                 .unwrap()
@@ -406,13 +441,19 @@ mod tests {
     struct SendOnceReceiveCount(AtomicUsize);
     impl Object for SendOnceReceiveCount {
         fn at_sim_start(&self) {
+            current().gate("gate").unwrap().set_dispatch_ptr(
+                current()
+                    .get_unique::<Self>()
+                    .unwrap()
+                    .cast::<dyn Object>()
+                    .unwrap(),
+            );
             let _ = send(Message::default(), "gate");
         }
 
-        // fn receive(&self, _: ProcessingCtx, _: Message) -> Result<(), Error> {
-        //     self.0.fetch_add(1, Ordering::SeqCst);
-        //     Ok(())
-        // }
+        fn receive_from(&self, _msg: Message) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     #[test]
@@ -463,7 +504,7 @@ mod tests {
             }
         }
 
-        fn receive_from(&self, msg: Message, _gate: PtrObj<PointToPointDevice>) {
+        fn receive_from(&self, msg: Message) {
             println!("received");
             let _ = current().send_using("gate/lan", msg);
         }

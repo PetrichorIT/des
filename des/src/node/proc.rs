@@ -11,7 +11,8 @@ use tokio::{
 };
 
 use crate::{
-    node::{ObjUID, Object, Ptr, schedule_activation},
+    node::{ObjUID, Ptr, schedule_activation, schedule_event},
+    runtime::{NetEvents, NodeEvent, NodeEventKind},
     time::{Driver, SimTime, TimerSlot},
 };
 
@@ -82,12 +83,14 @@ impl<T: ?Sized + Send + Sync + 'static> Ptr<T> {
 
 impl Node {
     pub(crate) fn handle_activation(self: &Arc<Self>, owner: ObjUID, f: impl FnOnce()) {
+        println!("######");
+
         let guard = NodeActiveGuard::activate(self);
         self.driver_wakup_handles();
 
         // let ctx = ProcessingCtx::from_activation(&act);
         self.set_activation(owner);
-        let (tasks, rt) = self.get_tokio();
+        let (tasks, rt) = self.get_tokio(owner);
 
         tasks.block_on(&rt, async {
             let mut result = ();
@@ -111,7 +114,7 @@ impl Node {
 
         Harness::new(self).exec(|| result = Some(f())).catch();
 
-        self.set_activation(prev);
+        self.set_activation_opt(prev);
 
         result.unwrap()
     }
@@ -121,27 +124,42 @@ impl Node {
 
 impl Node {
     pub(super) fn set_activation(&self, id: ObjUID) {
+        println!("{} ## joining {:?}", SimTime::now(), id);
         self.table.write().proc.activation = Some(id);
     }
 
-    fn set_stacked_activation(&self, id: ObjUID) -> ObjUID {
-        self.table
-            .write()
-            .proc
-            .activation
-            .replace(id)
-            .expect("no prev")
+    pub(super) fn set_activation_opt(&self, id: Option<ObjUID>) {
+        println!("{} ## joining-opt {:?}", SimTime::now(), id);
+        self.table.write().proc.activation = id;
     }
 
-    pub(super) fn finish(&self, guard: NodeActiveGuard) {
+    fn set_stacked_activation(&self, id: ObjUID) -> Option<ObjUID> {
+        println!(
+            "{} ## suspending {:?}",
+            SimTime::now(),
+            self.table.write().proc.activation
+        );
+        println!("{} ## sub-joining {:?}", SimTime::now(), id);
+        self.table.write().proc.activation.replace(id)
+    }
+
+    pub(super) fn finish(self: &Arc<Self>, guard: NodeActiveGuard) {
+        println!(
+            "{} ## leaving {:?}",
+            SimTime::now(),
+            self.table.write().proc.activation
+        );
         self.table.write().proc.activation = None;
         self.driver_schedule_wakeups();
         drop(guard);
     }
 
-    pub(super) fn get_tokio(&self) -> (Arc<LocalSet>, Arc<Runtime>) {
-        let t = self.table.read();
-        (t.proc.tasks.clone(), t.proc.rt.clone())
+    pub(super) fn get_tokio(&self, id: ObjUID) -> (Arc<LocalSet>, Arc<Runtime>) {
+        let mut t = self.table.write();
+        (
+            t.proc.tasks.entry(id.uid).or_default().clone(),
+            t.proc.rt.clone(),
+        )
     }
 
     pub(super) fn driver_wakup_handles(&self) {
@@ -156,7 +174,7 @@ impl Node {
         }
     }
 
-    fn driver_schedule_wakeups(&self) {
+    fn driver_schedule_wakeups(self: &Arc<Self>) {
         let Some(mut driver) = Driver::unset() else {
             // Somebody stole our driver
             #[cfg(feature = "log-internal")]
@@ -178,13 +196,13 @@ impl Node {
 
             driver.next_wakeup = next_wakeup;
 
-            // node::api::schedule_event(
-            //     NetEvents::NodeLifecycleEvent(NodeLifecycleEvent {
-            //         node: NodePtr::from_raw(self),
-            //         kind: NodeLifcycleEventKind::TimeDriverWakeup,
-            //     }),
-            //     next_wakeup,
-            // );
+            schedule_event(
+                NetEvents::NodeEvent(NodeEvent {
+                    node: self.clone(),
+                    kind: NodeEventKind::Wakeup,
+                }),
+                next_wakeup,
+            );
         }
 
         self.table.write().proc.driver = Some(driver);
@@ -193,6 +211,7 @@ impl Node {
 
 #[must_use]
 pub(super) struct Harness<'a> {
+    #[allow(unused)]
     ctx: &'a Node,
     unwind: Option<Box<dyn Any + Send + 'static>>,
 }
