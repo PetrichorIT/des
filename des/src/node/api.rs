@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 use crate::{
     Error, ObjectPath,
     message::Message,
-    module::{Prop, PropType, Props, RawProp, UnwindBehaviour},
+    module::UnwindBehaviour,
     node::{Node, Object, Ptr},
     runtime::{EventExecutionContext, Globals, HandlerActivationEvent, NetEvents},
     time::SimTime,
@@ -231,58 +231,6 @@ impl Node {
     #[inline]
     pub fn set_unwind_behaviour(&self, unwind_behaviour: UnwindBehaviour) {
         self.table.write().unwind_behaviour = unwind_behaviour;
-    }
-
-    /// Returns a handle to a typed property on this module.
-    ///
-    /// See [`Prop`] for more information.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use des::prelude::*;
-    ///
-    /// # let node = Node::create();
-    /// let sid = node.prop::<u32>("sid").unwrap();
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// This function is a shorthand for `prop_raw(key).typed::<T>()`.
-    /// See [`RawProp::typed`] for information on errors.
-    #[inline]
-    pub fn prop<T: PropType>(&self, key: &str) -> Result<Prop<T>, Error> {
-        self.table.write().props.get(key)
-    }
-
-    /// Returns a untyped property handle for the property under the given key.
-    ///
-    /// See [`RawProp`] for more information.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use des::prelude::*;
-    ///
-    /// # let node = Node::create();
-    /// let sid = node.prop_raw("sid").as_value();
-    /// ```
-    #[inline]
-    pub fn prop_raw(&self, key: &str) -> RawProp {
-        self.table.write().props.get_raw(key)
-    }
-
-    /// Returns the keys to all available props.
-    ///
-    /// See [`Prop`] for more information.
-    #[inline]
-    pub fn prop_keys(&self) -> Vec<String> {
-        self.table.read().props.keys()
-    }
-
-    #[inline]
-    pub(crate) fn set_props(&self, props: Props) {
-        self.table.write().props = props;
     }
 
     /// Assigns a tokio handle to be joined by the end of the simulation.

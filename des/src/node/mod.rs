@@ -34,29 +34,35 @@
 //! | Helpers without aggregate access | `T` (inherent `impl`) | Optional |
 //! | Helpers needing `this()` | Extension trait on [`Obj<T>`] | Optional |
 
-use std::any::{Any, TypeId, type_name};
-use std::cell::LazyCell;
-use std::collections::HashMap;
-use std::fmt::{self, Debug};
-use std::marker::PhantomData;
-use std::ops::Deref;
-use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::{
+    any::{Any, TypeId, type_name},
+    cell::LazyCell,
+    collections::HashMap,
+    fmt::{self, Debug},
+    marker::PhantomData,
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use des_sync_utils::RwLock;
-use tokio::runtime::{Builder, RngSeed, Runtime};
-use tokio::task::{JoinHandle, LocalSet};
+use tokio::{
+    runtime::{Builder, RngSeed, Runtime},
+    task::{JoinHandle, LocalSet},
+};
 
-use crate::message::Message;
-use crate::module::{Props, UnwindBehaviour};
-use crate::runtime::Globals;
-use crate::time::Driver;
-use crate::{Error, ObjectPath, random};
+use crate::{
+    Error, ObjectPath, message::Message, module::UnwindBehaviour, random, runtime::Globals,
+    time::Driver,
+};
 
 mod api;
 mod lifecycle;
 mod proc;
+mod ptr;
+
+pub mod members;
 
 #[macro_use]
 mod macros;
@@ -65,16 +71,12 @@ mod macros;
 mod tests;
 
 pub use self::api::*;
+pub use self::ptr::*;
 
 type AnyBox = Box<dyn Any + Send + Sync>;
 
 /// A pointer to the node, not just some aggreagted object.
 pub type NodePtr = Arc<Node>;
-
-// NonNull is !Send/!Sync; this is sound because T is both.
-struct Raw<T: ?Sized>(NonNull<T>);
-unsafe impl<T: ?Sized + Send + Sync> Send for Raw<T> {}
-unsafe impl<T: ?Sized + Send + Sync> Sync for Raw<T> {}
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 /// Serializes merges, so only one thread ever holds two table locks.
@@ -95,7 +97,7 @@ impl ObjUID {
         }
     }
     /// The numeric id, unique within the process.
-    pub fn uid(&self) -> u64 {
+    pub fn id(&self) -> u64 {
         self.uid
     }
     /// Name of the object's concrete type (not of the view it was reached
@@ -145,6 +147,7 @@ pub struct Me<T> {
 }
 
 impl<T> Me<T> {
+    /// Creates a new uninitailized `&self` pointer.
     pub fn new() -> Self {
         Me {
             link: Arc::new(BackLink::empty()),
@@ -183,7 +186,8 @@ impl<T: Send + Sync + 'static> Me<T> {
     /// A pointer to this very object. Do not store the result in the object:
     /// that is a reference cycle.
     pub fn this(&self) -> Ptr<T> {
-        self.try_this().expect("no this")
+        let uid = self.uid().expect("no this: uid");
+        self.node().find(uid).expect("no this: not found")
     }
 
     /// A pointer to this very object. Do not store the result in the object:
@@ -209,118 +213,14 @@ impl<T> fmt::Debug for Me<T> {
     }
 }
 
-/// A shared aggregated object pointer
-pub struct Ptr<T: ?Sized> {
-    agg: Arc<Node>,
-    owner: ObjUID,
-    obj: Arc<T>,
-}
-
-impl<T: ?Sized> Ptr<T> {
-    pub fn node(&self) -> Arc<Node> {
-        self.agg.root()
-    }
-
-    /// A equality not based on the deref `T` but the identity
-    /// of the object itself
-    pub fn ptr_eq(&self, other: &Self) -> bool {
-        self.owner.uid == other.owner.uid
-    }
-
-    pub(super) fn uid(&self) -> ObjUID {
-        self.owner
-    }
-
-    /// View the same object as U.
-    pub fn cast<Q: ?Sized + Send + Sync + 'static>(&self) -> Option<Ptr<Q>> {
-        self.agg.find(self.owner)
-    }
-
-    /// Gets all objects with views matching the query.
-    pub fn get_all<Q: ?Sized + Send + Sync + 'static>(self: &Arc<Self>) -> Vec<Ptr<Q>> {
-        self.agg.get_all::<Q>()
-    }
-
-    /// Gets the first object with a view matching the query.
-    pub fn get_first_by<Q: ?Sized + Send + Sync + 'static>(
-        self: &Arc<Self>,
-        closure: impl FnMut(&Ptr<Q>) -> bool,
-    ) -> Option<Ptr<Q>> {
-        self.agg.get_first_by::<Q>(closure)
-    }
-
-    /// Some only if exactly one object is viewable as U.
-    pub fn get_unique<Q: ?Sized + Send + Sync + 'static>(self: &Arc<Self>) -> Option<Ptr<Q>> {
-        self.agg.get_unique::<Q>()
-    }
-}
-
-impl<T: ?Sized> Clone for Ptr<T> {
-    fn clone(&self) -> Self {
-        Ptr {
-            agg: self.agg.clone(),
-            owner: self.owner,
-            obj: self.obj.clone(),
-        }
-    }
-}
-
-impl<T: ?Sized> Deref for Ptr<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        self.obj.as_ref()
-    }
-}
-
-impl<T: Debug> Debug for Ptr<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.deref().fmt(f)
-    }
-}
-
-// #--------- Attributes --------#
-
-type ConfigError = String;
-
-pub trait AttributeValue: Send + Sync + 'static {
-    /// Allows string-based configs (like CLI flags or config files) to parse into `Self`.
-    fn from_str_config(s: &str) -> Result<Self, ConfigError>
-    where
-        Self: Sized;
-
-    /// Optional: format back to string for inspection/logging.
-    fn to_string_config(&self) -> String;
-}
-
-impl AttributeValue for String {
-    fn from_str_config(s: &str) -> Result<Self, ConfigError>
-    where
-        Self: Sized,
-    {
-        Ok(s.to_string())
-    }
-
-    fn to_string_config(&self) -> String {
-        self.clone()
-    }
-}
-
-struct ErasedAttribute {
-    typ: TypeId,
-    default_value: Box<dyn Fn() -> AnyBox + Send + Sync>,
-    from_str: Box<dyn Fn(&str) -> Result<AnyBox, ConfigError> + Send + Sync>,
-    get: Box<dyn Fn(&dyn Any) -> AnyBox + Send + Sync>,
-    set: Box<dyn Fn(&dyn Any, AnyBox) -> Result<(), ConfigError> + Send + Sync>,
-}
-
 // #-------- Registration -------#
 
 /// A helper struct for registering `dyn Trait` interfaces
 /// for a concrete type. Used only in `Object::views`.
+#[derive(Debug)]
 pub struct Registrar<C> {
     obj: Arc<C>,
     views: HashMap<TypeId, AnyBox>,
-    attributes: HashMap<&'static str, ErasedAttribute>,
 }
 
 impl<C: Send + Sync + 'static> Registrar<C> {
@@ -331,49 +231,14 @@ impl<C: Send + Sync + 'static> Registrar<C> {
     /// To enables the view, provide a casting function. This should mostly
     /// be the identity function `|v| v` that creates the `dyn Trait` pointer
     /// through coercion rules.
-    pub fn view<U>(&mut self, cast: fn(&C) -> &U)
+    pub fn view<U>(&mut self, cast: fn(Arc<C>) -> Arc<U>)
     where
         U: ?Sized + Send + Sync + 'static,
     {
-        let raw = Raw(NonNull::from(cast(&self.obj)));
-        let previous = self.views.insert(TypeId::of::<U>(), Box::new(raw));
+        let previous = self
+            .views
+            .insert(TypeId::of::<U>(), Box::new(cast(self.obj.clone())));
         assert!(previous.is_none(), "view registered twice");
-    }
-
-    /// Registers and attribute
-    pub fn attr<V, FDefault, FGet, FSet>(
-        &mut self,
-        name: &'static str,
-        default: FDefault,
-        get: FGet,
-        set: FSet,
-    ) where
-        V: AttributeValue,
-        FDefault: Fn() -> V + Send + Sync + 'static,
-        FGet: Fn(&C) -> V + Send + Sync + 'static,
-        FSet: Fn(&C, V) -> Result<(), ConfigError> + Send + Sync + 'static,
-    {
-        let erased = ErasedAttribute {
-            typ: TypeId::of::<V>(),
-            default_value: Box::new(move || Box::new(default())),
-            from_str: Box::new(|s| Ok(Box::new(V::from_str_config(s)?))),
-            get: Box::new(move |obj| {
-                let c = obj.downcast_ref::<C>().expect("object type mismatch");
-                Box::new(get(c))
-            }),
-            set: Box::new(move |obj, val| {
-                let c = obj.downcast_ref::<C>().expect("object type mismatch");
-                let v = val
-                    .downcast::<V>()
-                    .map_err(|_| format!("type missmatch expected {}", type_name::<V>()))?;
-                set(c, *v)
-            }),
-        };
-
-        assert!(
-            self.attributes.insert(name, erased).is_none(),
-            "cannot register same attribute twice"
-        );
     }
 }
 
@@ -393,6 +258,14 @@ pub trait Object: Send + Sync + 'static {
         Self: Sized,
     {
         let _ = registrar;
+    }
+
+    #[doc(hidden)]
+    fn type_name() -> &'static str
+    where
+        Self: Sized,
+    {
+        type_name::<Self>()
     }
 
     #[doc(hidden)]
@@ -448,6 +321,8 @@ pub trait Object: Send + Sync + 'static {
     }
 }
 
+// #--------- Attributes --------#
+
 // #------ Node -------#
 
 #[derive(Debug)]
@@ -473,11 +348,11 @@ struct Table {
     // Aggregation Management
     members: Vec<Member>,
     views: HashMap<TypeId, Vec<View>>,
+
     // Other Variables
     globals: Weak<Globals>,
     path: ObjectPath,
     unwind_behaviour: UnwindBehaviour,
-    props: Props,
     // Proc
     proc: Proc,
 }
@@ -587,7 +462,6 @@ impl Node {
         let mut r = Registrar {
             obj: obj.clone(),
             views: HashMap::default(),
-            attributes: HashMap::default(),
         };
         r.view::<C>(|c| c);
         r.view::<dyn Object>(|c| c);
@@ -613,6 +487,10 @@ impl Node {
                     arc: raw,
                 });
             }
+
+            // TODO
+            let _type_name = C::type_name();
+
             t.members.push(Member {
                 _object: r.obj,
                 link,

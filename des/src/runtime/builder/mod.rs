@@ -518,9 +518,10 @@ impl NodeBuilder {
         let path_parts = path.as_str().split('.').collect::<Vec<_>>();
         builder.globals.capture_for(&path_parts, &mut props);
 
+        drop(props); // This props API will no longer be used
+
         node.set_path(path);
         node.set_globals(&builder.globals);
-        node.set_props(props);
         node.set_unwind_behaviour(builder.cfg.default_unwind_behavior);
 
         builder.globals.add_xnode(node.clone());

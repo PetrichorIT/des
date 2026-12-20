@@ -3,7 +3,11 @@
 /// # Syntax
 ///
 /// ```
-/// object!(TypeName { name_of_self_ptr_field }: TraitA + TraitB)
+/// # use des::{object, node::Me};
+/// # struct TypeName { name_of_self_ptr_field: Me<Self> }
+/// # trait TraitA {}
+/// # trait TraitB {}
+/// object!(TypeName { name_of_self_ptr_field }: TraitA, TraitB)
 /// ```
 ///
 /// The self-ptr field will be populated with a valid ptr when the object is added
@@ -21,3 +25,26 @@ macro_rules! object {
         }
     };
 }
+
+// macro_rules! object {
+//     (
+//         $ty:ty
+//         $(as $cname:literal)?
+//         $({ $me:ident })?
+//         $(: $($tr:path),+ $(,)?)?
+//         $(=> |$reg:ident| $body:block)?
+//     ) => {
+//         impl $crate::Object for $ty {
+//             $( fn config_name() -> &'static str { $cname } )?
+//             $( fn me(&self) -> Option<&$crate::Me<Self>> { Some(&self.$me) } )?
+//             #[allow(unused_variables)]
+//             fn interfaces(r: &mut $crate::Registrar<Self>) {
+//                 $($( r.view::<dyn $tr>(|a| a); )+)?
+//                 $(
+//                     let $reg = r;
+//                     $body
+//                 )?
+//             }
+//         }
+//     };
+// }

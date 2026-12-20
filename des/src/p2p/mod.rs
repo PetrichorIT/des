@@ -331,6 +331,13 @@ impl Debug for PointToPointDevice {
 }
 
 impl Object for PointToPointDevice {
+    fn me(&self) -> Option<&Me<Self>>
+    where
+        Self: Sized,
+    {
+        Some(&self.me)
+    }
+
     fn at_sim_start(&self) {
         if self.dispatch_ptr.borrow().is_none() {
             let Some(handler) =
@@ -342,13 +349,6 @@ impl Object for PointToPointDevice {
             tracing::trace!("setting auto-dispatch {:?}", handler.uid(),);
             self.dispatch_ptr.borrow_mut().replace(handler);
         }
-    }
-
-    fn views(registrar: &mut crate::node::Registrar<Self>)
-    where
-        Self: Sized,
-    {
-        registrar.attr("key", String::default, |v| v.key.clone(), |_, _| todo!());
     }
 }
 

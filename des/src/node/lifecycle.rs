@@ -1,10 +1,5 @@
-use std::{
-    fs::{self, File},
-    io::{BufWriter, Write},
-    sync::Arc,
-};
+use std::sync::Arc;
 
-use fxhash::FxHashMap;
 use tokio::task::yield_now;
 
 use crate::{
@@ -16,11 +11,18 @@ use crate::{
     runtime::NodeEventKind,
 };
 
+/// A trait to hook into the lifecycle hooks of the simulation enviroment
+pub trait Lifecycle {
+    fn at_sim_start(&self) {}
+    fn at_sim_end(&self) {}
+}
+
 // # Main API
 
 impl Node {
     pub(crate) fn handle_node_scope(self: &Arc<Self>, _kind: NodeEventKind) {
         let guard = NodeActiveGuard::activate(self);
+
         self.driver_wakup_handles();
 
         for leaf in self.get_all::<dyn Object>() {
@@ -82,8 +84,6 @@ impl Node {
 
         self.finish(guard);
 
-        self.export_statistics_report()?;
-
         Ok(())
     }
 }
@@ -140,37 +140,5 @@ impl Node {
         t.proc.joining = remaining_handles;
 
         if error.is_empty() { Ok(()) } else { Err(error) }
-    }
-
-    fn export_statistics_report(&self) -> Result<(), Failure> {
-        if let Some(dir) = self.globals().dir() {
-            let mut statistics = FxHashMap::default();
-            for key in self.prop_keys() {
-                let prop = self.prop_raw(&key);
-                if prop.is_statistic()
-                    && let Some(encoded) = prop.as_value()
-                {
-                    statistics.insert(key, encoded);
-                }
-            }
-
-            if !statistics.is_empty() {
-                let mut path = dir;
-                path.push(self.path().as_str());
-                path.set_extension("statistics.yml");
-
-                if let Some(parent) = path.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-
-                let mut file = BufWriter::new(File::create(path)?);
-                file.write_all(
-                    serde_norway::to_string(&statistics)
-                        .map_err(Error::other)?
-                        .as_bytes(),
-                )?;
-            }
-        }
-        Ok(())
     }
 }

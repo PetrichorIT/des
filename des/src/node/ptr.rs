@@ -1,0 +1,120 @@
+use std::{
+    fmt,
+    ops::Deref,
+    sync::{Arc, Weak},
+};
+
+use super::{BackLink, Node, ObjUID};
+
+/// A shared aggregated object pointer
+pub struct Ptr<T: ?Sized> {
+    pub(super) agg: Arc<Node>,
+    pub(super) owner: ObjUID,
+    pub(super) obj: Arc<T>,
+}
+
+impl<T: ?Sized> Ptr<T> {
+    /// The node this object is attached to.
+    pub fn node(&self) -> Arc<Node> {
+        self.agg.root()
+    }
+
+    /// A equality not based on the deref `T` but the identity
+    /// of the object itself
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        self.owner.uid == other.owner.uid
+    }
+
+    pub(crate) fn uid(&self) -> ObjUID {
+        self.owner
+    }
+
+    /// View the same object as U.
+    pub fn cast<Q: ?Sized + Send + Sync + 'static>(&self) -> Option<Ptr<Q>> {
+        self.agg.find(self.owner)
+    }
+
+    /// Gets all objects with views matching the query.
+    pub fn get_all<Q: ?Sized + Send + Sync + 'static>(self: &Arc<Self>) -> Vec<Ptr<Q>> {
+        self.agg.get_all::<Q>()
+    }
+
+    /// Gets the first object with a view matching the query.
+    pub fn get_first_by<Q: ?Sized + Send + Sync + 'static>(
+        self: &Arc<Self>,
+        closure: impl FnMut(&Ptr<Q>) -> bool,
+    ) -> Option<Ptr<Q>> {
+        self.agg.get_first_by::<Q>(closure)
+    }
+
+    /// Some only if exactly one object is viewable as U.
+    pub fn get_unique<Q: ?Sized + Send + Sync + 'static>(self: &Arc<Self>) -> Option<Ptr<Q>> {
+        self.agg.get_unique::<Q>()
+    }
+}
+
+impl<T: ?Sized> Clone for Ptr<T> {
+    fn clone(&self) -> Self {
+        Ptr {
+            agg: self.agg.clone(),
+            owner: self.owner,
+            obj: self.obj.clone(),
+        }
+    }
+}
+
+impl<T: ?Sized> Deref for Ptr<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.obj.as_ref()
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for Ptr<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.deref().fmt(f)
+    }
+}
+
+/// Like `std::sync::Weak` for a [`Ptr`]: it neither keeps the object nor its
+/// node alive, so it is the way to store a back-reference without a cycle.
+/// It follows the object across merges: it holds the object's link, which the
+/// framework redirects to the surviving node.
+pub struct WeakPtr<T: ?Sized> {
+    link: Arc<BackLink>,
+    obj: Weak<T>,
+}
+
+impl<T: ?Sized> Clone for WeakPtr<T> {
+    fn clone(&self) -> Self {
+        WeakPtr {
+            link: self.link.clone(),
+            obj: self.obj.clone(),
+        }
+    }
+}
+impl<T: ?Sized> fmt::Debug for WeakPtr<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "WeakPtr({:?})", self.uid())
+    }
+}
+impl<T: ?Sized> WeakPtr<T> {
+    /// A unique ID.
+    pub fn uid(&self) -> ObjUID {
+        self.link
+            .uid
+            .get()
+            .copied()
+            .expect("a WeakPtr's object was added")
+    }
+    /// None once the object's node is gone.
+    pub fn upgrade(&self) -> Option<Ptr<T>> {
+        let home = self.link.node_backlink.lock().unwrap().upgrade()?;
+        let obj = self.obj.upgrade()?;
+        Some(Ptr {
+            agg: home,
+            owner: self.uid(),
+            obj,
+        })
+    }
+}

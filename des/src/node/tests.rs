@@ -1,3 +1,5 @@
+use serial_test::serial;
+
 use super::*;
 use std::sync::Arc;
 
@@ -20,6 +22,7 @@ fn eth(mtu: u16) -> Ethernet {
 }
 
 #[test]
+#[serial]
 fn main() {
     let (a, b) = (Arc::<Node>::default(), Arc::<Node>::default());
     let x = a.add(eth(1500));

@@ -1,0 +1,442 @@
+//! node7 trace extension: `Traceable`, an extension trait over `Members`, plus
+//! the event source `Trace<A>`.
+//!
+//! Nothing is declared here: a member is observable if it has a `source()`
+//! (every `Prop<T>`, every `Trace<A>`). Knows nothing about config.
+//!
+//! * a **value** source is a `Prop<T>`: sinks get `(old, new)` on assignment;
+//! * an **event** source is a `Trace<A>`: sinks get `&A` when the model fires it.
+//!
+//! Sinks are typed (`Fn(&T, &T)` / `Fn(&A)`, no conversion cost) or generic
+//! (`Value`s, computed lazily, once, and only if such a sink is connected).
+//! The payload of a `Trace<A>` needs only `A: 'static`; a `Value` form is optional
+//! (`Trace::with_value()`), and without it generic sinks are refused.
+
+use std::any::{Any, type_name};
+use std::fmt;
+use std::sync::Arc;
+
+use serde_norway::Value;
+
+use crate::node::members::{
+    Connection, Connections, Listeners, Member, Members, MembersExt, NoValueForm, PropType,
+    SelectError, Source, yaml,
+};
+use crate::node::{Node, ObjUID, Ptr};
+
+// ====================================================================
+// the extension trait
+// ====================================================================
+
+/// Connect sinks to the observable members of any object that has a member table.
+pub trait Traceable: Members {
+    /// Run `f` on the source `name`. A field member is the field itself; an accessor
+    /// member exists only for the duration of the call (so is its declared `source`).
+    fn with_source<R>(
+        &self,
+        name: &str,
+        f: impl FnOnce(&dyn Source) -> R,
+    ) -> Result<R, TraceError> {
+        let unknown = |m: &Self| TraceError::UnknownSource {
+            source: name.into(),
+            known: m.observable_names(),
+        };
+        let Some(i) = self.type_info().members.iter().position(|m| m.name == name) else {
+            return Err(unknown(self));
+        };
+        self.with_member(i, |m| match m.source() {
+            Some(s) => Ok(f(s)),
+            None => Err(unknown(self)),
+        })
+    }
+
+    /// A generic sink. For a value source it gets `(Some(old), new)`, for an event `(None, payload)`.
+    fn connect_value(&self, name: &str, sink: ValueSink) -> Result<Connection, TraceError> {
+        self.with_source(name, |s| s.attach_value(sink))?
+            .map_err(|NoValueForm| TraceError::NoValueForm {
+                source: name.into(),
+            })
+    }
+
+    /// Connect a typed sink built with [`prop_sink`] or [`event_sink`].
+    fn connect_typed(
+        &self,
+        name: &str,
+        sink: Box<dyn Any + Send>,
+    ) -> Result<Connection, TraceError> {
+        self.with_source(name, |s| s.attach_typed(sink).map_err(|_| s.source_type()))?
+            .map_err(|t| TraceError::SinkType {
+                source: name.into(),
+                expected: format!("Fn(&{t})"),
+            })
+    }
+
+    /// Remove every sink from every source of this object.
+    fn disconnect_all(&self) {
+        for i in 0..self.type_info().members.len() {
+            self.with_member(i, |m| {
+                if let Some(s) = m.source() {
+                    s.clear()
+                }
+            });
+        }
+    }
+}
+
+impl<T: Members + ?Sized> Traceable for T {}
+
+// ====================================================================
+// helpers
+// ====================================================================
+
+/// A generic sink: `(old, new)` for a value source, `(None, payload)` for an event.
+pub type ValueSink = Arc<dyn Fn(Option<&Value>, &Value) + Send + Sync>;
+
+/// Build a [`ValueSink`] (the bound is what lets the closure's lifetimes be inferred).
+pub fn value_sink<F: Fn(Option<&Value>, &Value) + Send + Sync + 'static>(f: F) -> ValueSink {
+    Arc::new(f)
+}
+
+/// A typed sink for a *value* source of type `T`, boxed for [`Traceable::connect_typed`].
+pub fn prop_sink<T: 'static, F: Fn(&T, &T) + Send + Sync + 'static>(f: F) -> Box<dyn Any + Send> {
+    let f: Arc<dyn Fn(&T, &T) + Send + Sync> = Arc::new(f);
+    Box::new(f)
+}
+/// A typed sink for an *event* source of payload `A`, boxed for [`Traceable::connect_typed`].
+pub fn event_sink<A: 'static, F: Fn(&A) + Send + Sync + 'static>(f: F) -> Box<dyn Any + Send> {
+    let f: Arc<dyn Fn(&A) + Send + Sync> = Arc::new(f);
+    Box::new(f)
+}
+
+// ====================================================================
+// event sources
+// ====================================================================
+
+enum EventSink<A> {
+    Typed(Arc<dyn Fn(&A) + Send + Sync>),
+    Value(Arc<dyn Fn(&Value) + Send + Sync>),
+}
+impl<A> Clone for EventSink<A> {
+    fn clone(&self) -> Self {
+        match self {
+            EventSink::Typed(f) => EventSink::Typed(f.clone()),
+            EventSink::Value(f) => EventSink::Value(f.clone()),
+        }
+    }
+}
+
+/// An event trace source, the equivalent of ns-3's `TracedCallback`. The payload
+/// is a single `A`; use a tuple or a struct for several values. `A` needs no serde
+/// and no `PropType`.
+pub struct Trace<A: 'static> {
+    sinks: Arc<Listeners<EventSink<A>>>,
+    to_value: Option<fn(&A) -> Value>,
+}
+
+impl<A: 'static> Default for Trace<A> {
+    fn default() -> Self {
+        Trace::new()
+    }
+}
+
+impl<A: 'static> Trace<A> {
+    /// Typed sinks only.
+    pub fn new() -> Self {
+        Trace {
+            sinks: Arc::new(Listeners::default()),
+            to_value: None,
+        }
+    }
+
+    /// Deliver `a` to every sink, in connection order, in the calling thread.
+    /// No lock is held while sinks run, so a sink may connect, disconnect or fire again.
+    pub fn fire(&self, a: &A) {
+        if self.sinks.is_empty() {
+            return;
+        }
+        let mut val: Option<Value> = None;
+        for s in self.sinks.snapshot() {
+            match s {
+                EventSink::Typed(f) => f(a),
+                EventSink::Value(f) => {
+                    let conv = self
+                        .to_value
+                        .expect("value sinks are only connected when a converter exists");
+                    f(val.get_or_insert_with(|| conv(a)))
+                }
+            }
+        }
+    }
+    pub fn connect(&self, f: impl Fn(&A) + Send + Sync + 'static) -> Connection {
+        Connection::attach_to(&self.sinks, EventSink::Typed(Arc::new(f)))
+    }
+    /// A generic sink; refused if this source has no `Value` form.
+    pub fn connect_value(
+        &self,
+        f: impl Fn(&Value) + Send + Sync + 'static,
+    ) -> Result<Connection, NoValueForm> {
+        if self.to_value.is_none() {
+            return Err(NoValueForm);
+        }
+        Ok(Connection::attach_to(
+            &self.sinks,
+            EventSink::Value(Arc::new(f)),
+        ))
+    }
+    pub fn sink_count(&self) -> usize {
+        self.sinks.len()
+    }
+    pub fn clear_sinks(&self) {
+        self.sinks.clear();
+    }
+}
+impl<A: PropType> Trace<A> {
+    /// A source whose payload can also be handed to generic sinks as a `Value`.
+    pub fn with_value() -> Self {
+        Trace {
+            sinks: Arc::new(Listeners::default()),
+            to_value: Some(<A as PropType>::as_value),
+        }
+    }
+}
+
+impl<A: 'static> Source for Trace<A> {
+    fn source_type(&self) -> &'static str {
+        type_name::<A>()
+    }
+    fn has_value_form(&self) -> bool {
+        self.to_value.is_some()
+    }
+    fn attach_value(&self, sink: ValueSink) -> Result<Connection, NoValueForm> {
+        Trace::connect_value(self, move |v| sink(None, v))
+    }
+    fn attach_typed(&self, sink: Box<dyn Any + Send>) -> Result<Connection, Box<dyn Any + Send>> {
+        let f = sink.downcast::<Arc<dyn Fn(&A) + Send + Sync>>()?;
+        Ok(self.connect(move |a| f(a)))
+    }
+    fn sink_count(&self) -> usize {
+        Trace::sink_count(self)
+    }
+    fn clear(&self) {
+        self.clear_sinks()
+    }
+}
+impl<A: 'static> Member for Trace<A> {
+    fn source(&self) -> Option<&dyn Source> {
+        Some(self)
+    }
+}
+
+// ====================================================================
+// errors and context
+// ====================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TraceError {
+    UnknownSource {
+        source: String,
+        known: Vec<&'static str>,
+    },
+    /// The sink's type does not fit the source (`expected` is the signature the source takes).
+    SinkType {
+        source: String,
+        expected: String,
+    },
+    /// A generic sink was connected to a source whose payload has no `Value` form.
+    NoValueForm {
+        source: String,
+    },
+    NoMatch {
+        type_name: String,
+    },
+    Ambiguous {
+        type_name: String,
+        candidates: Vec<&'static str>,
+    },
+}
+impl fmt::Display for TraceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TraceError::UnknownSource { source, known } => write!(
+                f,
+                "unknown trace source {source:?} (known: {})",
+                known.join(", ")
+            ),
+            TraceError::SinkType { source, expected } => {
+                write!(f, "trace source {source:?} takes a sink of type {expected}")
+            }
+            TraceError::NoValueForm { source } => write!(
+                f,
+                "trace source {source:?} has no Value form; connect a typed sink instead"
+            ),
+            TraceError::NoMatch { type_name } => {
+                write!(f, "no traceable object of type {type_name:?}")
+            }
+            TraceError::Ambiguous {
+                type_name,
+                candidates,
+            } => write!(
+                f,
+                "type name {type_name:?} is ambiguous (matches: {})",
+                candidates.join(", ")
+            ),
+        }
+    }
+}
+impl std::error::Error for TraceError {}
+
+/// Who fired: the replacement for ns-3's context string. The type name is the
+/// declared one, so it is stable across compiler versions.
+#[derive(Clone, Copy, Debug)]
+pub struct Context {
+    pub uid: ObjUID,
+    pub type_name: &'static str,
+    pub source: &'static str,
+}
+
+impl fmt::Display for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}#{}.{}", self.type_name, self.uid.id(), self.source)
+    }
+}
+
+// ====================================================================
+// walking a node
+// ====================================================================
+
+/// Every object of the node that has at least one observable member.
+pub fn traceables(node: &Arc<Node>) -> Vec<Ptr<dyn Members>> {
+    node.get_all::<dyn Members>()
+        .into_iter()
+        .filter(|p| p.is_traceable())
+        .collect()
+}
+
+fn targets(node: &Arc<Node>, ty: &str) -> Result<Vec<Ptr<dyn Members>>, TraceError> {
+    node.select(ty, |m| m.is_traceable()).map_err(|e| match e {
+        SelectError::NoMatch => TraceError::NoMatch {
+            type_name: ty.into(),
+        },
+        SelectError::Ambiguous(candidates) => TraceError::Ambiguous {
+            type_name: ty.into(),
+            candidates,
+        },
+    })
+}
+
+fn context_of(t: &Ptr<dyn Members>, name: &str) -> Result<Context, TraceError> {
+    let i = t
+        .type_info()
+        .members
+        .iter()
+        .position(|m| m.name == name)
+        .ok_or_else(|| TraceError::UnknownSource {
+            source: name.into(),
+            known: t.observable_names(),
+        })?;
+    Ok(Context {
+        uid: t.uid(),
+        type_name: t.type_info().name,
+        source: t.type_info().members[i].name,
+    })
+}
+
+/// Connect a generic sink to a source on every traceable object of a type. The sink
+/// learns who fired through its [`Context`]. All or nothing: if any object refuses,
+/// the connections already made are dropped, which disconnects them.
+pub fn connect_on_type(
+    node: &Arc<Node>,
+    ty: &str,
+    source: &str,
+    sink: impl Fn(&Context, Option<&Value>, &Value) + Send + Sync + 'static,
+) -> Result<Connections, TraceError> {
+    let sink = Arc::new(sink);
+    let mut out = Connections::default();
+    for t in targets(node, ty)? {
+        let ctx = context_of(&t, source)?;
+        let s = sink.clone();
+        out.0
+            .push(t.connect_value(source, value_sink(move |o, n| s(&ctx, o, n)))?);
+    }
+    Ok(out)
+}
+
+/// Like `connect_on_type`, with a typed sink on value sources of type `T`.
+pub fn connect_prop_on_type<T: PropType + Clone>(
+    node: &Arc<Node>,
+    ty: &str,
+    source: &str,
+    sink: impl Fn(&Context, &T, &T) + Send + Sync + 'static,
+) -> Result<Connections, TraceError> {
+    let sink = Arc::new(sink);
+    let mut out = Connections::default();
+    for t in targets(node, ty)? {
+        let ctx = context_of(&t, source)?;
+        let s = sink.clone();
+        out.0
+            .push(t.connect_typed(source, prop_sink(move |o: &T, n: &T| s(&ctx, o, n)))?);
+    }
+    Ok(out)
+}
+
+/// Like `connect_on_type`, with a typed sink on event sources of payload `A`.
+pub fn connect_event_on_type<A: 'static>(
+    node: &Arc<Node>,
+    ty: &str,
+    source: &str,
+    sink: impl Fn(&Context, &A) + Send + Sync + 'static,
+) -> Result<Connections, TraceError> {
+    let sink = Arc::new(sink);
+    let mut out = Connections::default();
+    for t in targets(node, ty)? {
+        let ctx = context_of(&t, source)?;
+        let s = sink.clone();
+        out.0
+            .push(t.connect_typed(source, event_sink(move |a: &A| s(&ctx, a)))?);
+    }
+    Ok(out)
+}
+
+/// Remove every sink from every traceable object of the node. Call at the end of a
+/// simulation to break reference cycles through sinks that hold `Ptr`s.
+pub fn disconnect_all(node: &Arc<Node>) -> usize {
+    let all = traceables(node);
+    for t in &all {
+        t.disconnect_all();
+    }
+    all.len()
+}
+
+/// `Type#id.Source: <kind> <type> [n sinks] help`, in object then declaration order.
+pub fn describe_sources(node: &Arc<Node>) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in traceables(node) {
+        for i in 0..p.type_info().members.len() {
+            let meta = &p.type_info().members[i];
+            let line = p.with_member(i, |m| {
+                let s = m.source()?;
+                let typed_only = if s.has_value_form() {
+                    ""
+                } else {
+                    ", typed only"
+                };
+                Some(format!(
+                    "{}#{}.{}: {} [{} sinks{typed_only}] {}",
+                    p.type_info().name,
+                    p.uid().id(),
+                    meta.name,
+                    s.source_type(),
+                    s.sink_count(),
+                    meta.help
+                ))
+            });
+            out.extend(line);
+        }
+    }
+    out
+}
+
+/// Render a value for logs.
+pub fn show(v: Option<&Value>) -> String {
+    v.map_or_else(|| "-".into(), yaml::to_string)
+}
