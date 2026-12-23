@@ -14,19 +14,15 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-mod trace;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_norway::Value;
 
-pub use self::trace::*;
+use crate::node::members::trace::Traced;
+use crate::node::members::{Member, ValueField};
 
 #[cfg(test)]
 mod tests;
-
-// ====================================================================
-// PropType
-// ====================================================================
 
 /// A composite of `Any`, `Serialize` and `Deserialize`, implementable on its own.
 ///
@@ -118,15 +114,14 @@ type Validator<T> = Box<dyn Fn(&T) -> Result<(), String> + Send + Sync>;
 /// A `Mutex` rather than an `RwLock`: `PropType` only promises `Send`.
 /// `T: Clone` is needed to hand observers the old and the new value after the
 /// lock is released; it is only paid for while someone observes.
-pub struct Prop<T: PropType + Clone> {
+pub struct Prop<T: PropType> {
     value: Arc<Mutex<T>>,
     construct_only: bool,
     frozen: AtomicBool,
     validator: Option<Validator<T>>,
-    pub(crate) obs: Arc<Listeners<PropSink<T>>>,
 }
 
-impl<T: PropType + Clone> Prop<T> {
+impl<T: PropType> Prop<T> {
     /// Kind comes from `default.is_statistic()`.
     pub fn new(default: T) -> Self {
         Self::build(default, false)
@@ -158,7 +153,6 @@ impl<T: PropType + Clone> Prop<T> {
             construct_only,
             frozen: AtomicBool::new(false),
             validator: None,
-            obs: Arc::new(Listeners::default()),
         }
     }
     // A panic while holding the lock must not make the value unreadable forever.
@@ -194,11 +188,6 @@ impl<T: PropType + Clone> Prop<T> {
         self.frozen.store(true, Ordering::Release);
     }
 
-    /// Retrieves the value by cloning it.
-    pub fn get(&self) -> T {
-        self.lock().clone()
-    }
-
     /// Read without cloning. The closure runs under the lock: do not touch this property inside it.
     pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         f(&self.lock())
@@ -209,48 +198,31 @@ impl<T: PropType + Clone> Prop<T> {
         self.lock().as_value()
     }
 
-    /// Typed set from model code (a statistic can be set here). Observers are
-    /// called after the lock is released.
+    /// Validate, check freezing, store.
     pub fn set(&self, v: T) -> Result<(), PropError> {
+        self.replace(v).map(drop)
+    }
+
+    /// Like `set`, but hands back the previous value, taken in the same critical section.
+    pub fn replace(&self, v: T) -> Result<T, PropError> {
         if self.frozen_now() {
             return Err(PropError::Frozen);
         }
-
         self.validate(&v)?;
-        let observing = !self.obs.is_empty();
         let mut g = self.lock();
-
-        let old = observing.then(|| g.clone());
-        let new = observing.then(|| v.clone());
-        *g = v;
-        drop(g);
-        if let (Some(o), Some(n)) = (old, new) {
-            self.notify(&o, &n);
-        }
-        Ok(())
+        Ok(std::mem::replace(&mut *g, v))
     }
-
-    /// Mutate in place. Observers see the old and  the new value. Bypasses freezing and the validator.
+    /// Mutate in place, e.g. to count. Honours freezing; the validator is not consulted.
     /// The closure runs under the lock: do not touch this property inside it.
     pub fn update<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, PropError> {
+        let mut g = self.lock();
         if self.frozen_now() {
             return Err(PropError::Frozen);
         }
-
-        let observing = !self.obs.is_empty();
-        let mut g = self.lock();
-        let old = observing.then(|| g.clone());
-        let r = f(&mut *g);
-        let new = old.as_ref().map(|_| g.clone());
-        drop(g);
-
-        if let (Some(o), Some(n)) = (old, new) {
-            self.notify(&o, &n);
-        }
-        Ok(r)
+        Ok(f(&mut *g))
     }
 
-    fn convert_checked(&self, v: Box<dyn PropType>) -> Result<T, PropError> {
+    pub(super) fn convert_checked(&self, v: Box<dyn PropType>) -> Result<T, PropError> {
         if self.frozen_now() {
             return Err(PropError::Frozen);
         }
@@ -262,21 +234,37 @@ impl<T: PropType + Clone> Prop<T> {
             }),
         }
     }
-
     /// Would `assign` succeed? Converts a clone and discards it.
     pub fn check(&self, v: &Value) -> Result<(), PropError> {
         let t = self.convert_checked(Box::new(v.clone()))?;
         self.validate(&t)
     }
-
-    /// Set from any boxed `PropType` (usually a `Value`). Unlike `set`, refuses statistics.
+    /// Set from any boxed `PropType` (usually a `Value`).
     pub fn assign(&self, v: Box<dyn PropType>) -> Result<(), PropError> {
         let t = self.convert_checked(v)?;
         self.set(t)
     }
 }
 
-impl<T: PropType + Clone + fmt::Debug> fmt::Debug for Prop<T> {
+impl<T: PropType + Clone> Prop<T> {
+    /// Retrieves the value by cloning it.
+    pub fn get(&self) -> T {
+        self.lock().clone()
+    }
+
+    /// Make the property's changes observable.
+    pub fn traced(self) -> Traced<T> {
+        Traced::new(self)
+    }
+}
+
+impl<T: PropType + Clone> Member for Prop<T> {
+    fn field(&self) -> Option<&dyn ValueField> {
+        Some(self)
+    }
+}
+
+impl<T: PropType + fmt::Debug> fmt::Debug for Prop<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Prop")
             .field("value", &self.value)
@@ -295,6 +283,14 @@ impl<T: PropType + Clone + fmt::Debug> fmt::Debug for Prop<T> {
 pub(crate) mod yaml {
     pub(crate) use serde::{Serialize, de::DeserializeOwned};
     use serde_norway::{Error, Value};
+
+    /// The two elements of a two-element sequence (how a `Traced` hands over `(old, new)`).
+    pub(crate) fn as_pair(v: &Value) -> Option<(&Value, &Value)> {
+        match v {
+            Value::Sequence(s) if s.len() == 2 => Some((&s[0], &s[1])),
+            _ => None,
+        }
+    }
 
     pub(crate) fn to_value<T: Serialize + ?Sized>(v: &T) -> Result<Value, Error> {
         serde_norway::to_value(v)
@@ -316,6 +312,15 @@ pub(crate) mod yaml {
 
     pub(crate) fn string(s: impl Into<String>) -> Value {
         Value::String(s.into())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn int(i: i64) -> Value {
+        Value::Number(i.into())
+    }
+
+    pub(crate) fn seq(items: Vec<Value>) -> Value {
+        Value::Sequence(items)
     }
 
     pub(crate) fn map_entries(v: &Value) -> Option<Vec<(String, &Value)>> {

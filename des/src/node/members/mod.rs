@@ -1,7 +1,7 @@
 //! Member access API
 
 use std::{
-    any::{Any, TypeId},
+    any::{Any, TypeId, type_name},
     ops::Range,
     sync::Arc,
 };
@@ -20,7 +20,10 @@ mod tests;
 
 pub use self::prop::*;
 
-use crate::node::{Node, Ptr, members::trace::ValueSink};
+use crate::node::{
+    Node, Ptr,
+    members::trace::{Connection, ValueSink},
+};
 
 /// The one view an object registers (`component!` does it): its static table plus
 /// access to the members. Config and trace are extension traits over it.
@@ -107,16 +110,6 @@ pub trait Member: Send + Sync {
     }
 }
 
-impl<T: PropType + Clone> Member for Prop<T> {
-    fn field(&self) -> Option<&dyn ValueField> {
-        Some(self)
-    }
-
-    fn source(&self) -> Option<&dyn Source> {
-        Some(self)
-    }
-}
-
 /// The metadata associated with one member
 #[derive(Debug)]
 pub struct MemberMeta {
@@ -138,37 +131,46 @@ pub struct NoValueForm;
 // view of member fields
 // ====================================================================
 
-/// What the trace extension needs from an observable member.
-#[allow(missing_docs)]
-pub trait Source: Send + Sync {
-    /// The value type `T` (value source) or payload type `A` (event source).
-    fn source_type(&self) -> &'static str;
-    fn has_value_form(&self) -> bool;
-    fn attach_value(&self, sink: ValueSink) -> Result<Connection, NoValueForm>;
-    /// Give the sink back if its type does not match this source.
-    fn attach_typed(&self, sink: Box<dyn Any + Send>) -> Result<Connection, Box<dyn Any + Send>>;
-    fn sink_count(&self) -> usize;
-    fn clear(&self);
+/// A field that can be manipulated using this dyn-compatible trait
+pub trait ValueField: Send + Sync {
+    /// Type information regarding the manipulation rules for this field
+    fn field_info(&self) -> FieldInfo;
+    /// Retrieves the fields value YAML encoded.
+    fn field_get_value(&self) -> Value;
+    /// Assigns the field value. Provide any value that can be `PropType::transform` into
+    /// the underlying field type.
+    fn field_assign_value(&self, v: Box<dyn PropType>) -> Result<(), PropError>;
+    /// Checks whether a YAML value can be assigned to a field. Used to validate
+    /// the config API.
+    fn field_check_value(&self, v: &Value) -> Result<(), PropError>;
+    /// Freezes a field, so that the value can no longer be changed. Usually
+    /// done in sim-start, for no-mutable config variables.
+    fn field_freeze(&self);
 }
 
-/// What the config extension needs from a settable member.
-/// (Method names differ from `Prop`'s inherent ones on purpose.)
-#[allow(missing_docs)]
-pub trait ValueField: Send + Sync {
-    fn field_get_value(&self) -> Value;
-    fn field_assign_value(&self, v: Box<dyn PropType>) -> Result<(), PropError>;
-    fn field_check_value(&self, v: &Value) -> Result<(), PropError>;
-    fn field_freeze(&self);
-    fn field_type(&self) -> &'static str;
-    fn field_construct_only(&self) -> bool;
-    fn field_frozen(&self) -> bool;
-    /// An accessor without a setter.
-    fn field_read_only(&self) -> bool {
-        false
-    }
+/// The metadata attached to a value field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldInfo {
+    /// The field's type name.
+    pub type_name: &'static str,
+    /// Whether the field can only be manipulated during the construction phase.
+    pub construct_only: bool,
+    /// Whether the field is frozen.
+    pub frozen: bool,
+    /// Whether the field is read-only.
+    pub read_only: bool,
 }
 
 impl<T: PropType + Clone> ValueField for Prop<T> {
+    fn field_info(&self) -> FieldInfo {
+        FieldInfo {
+            type_name: type_name::<T>(),
+            construct_only: self.is_construct_only(),
+            frozen: self.is_frozen(),
+            read_only: false,
+        }
+    }
+
     fn field_get_value(&self) -> Value {
         self.value()
     }
@@ -181,39 +183,50 @@ impl<T: PropType + Clone> ValueField for Prop<T> {
     fn field_freeze(&self) {
         self.freeze()
     }
-
-    fn field_type(&self) -> &'static str {
-        std::any::type_name::<T>()
-    }
-    fn field_construct_only(&self) -> bool {
-        self.is_construct_only()
-    }
-    fn field_frozen(&self) -> bool {
-        self.is_frozen()
-    }
 }
 
-impl<T: PropType + Clone> Source for Prop<T> {
-    fn source_type(&self) -> &'static str {
-        std::any::type_name::<T>()
-    }
-    fn has_value_form(&self) -> bool {
-        true
-    }
-    fn attach_value(&self, sink: ValueSink) -> Result<Connection, NoValueForm> {
-        Ok(self.observe_value(move |o, n| sink(Some(o), n)))
-    }
-    fn attach_typed(&self, sink: Box<dyn Any + Send>) -> Result<Connection, Box<dyn Any + Send>> {
-        let f = sink.downcast::<Arc<dyn Fn(&T, &T) + Send + Sync>>()?;
-        Ok(self.observe(move |o, n| f(o, n)))
-    }
-    fn sink_count(&self) -> usize {
-        self.observer_count()
-    }
-    fn clear(&self) {
-        self.clear_observers()
-    }
+/// A field that can be used as a tracing source.
+pub trait Source: Send + Sync {
+    /// Type information regarding the underlying field.
+    fn source_info(&self) -> SourceInfo;
+    /// Attaches a tracing sink that consumes YAML values.
+    fn attach_value_sink(&self, sink: ValueSink) -> Result<Connection, NoValueForm>;
+    /// Attaches a tracing sink that consume the underlying type `T` directly. The
+    /// sink must be provided in an type-erased state `Box::new(my_sink_for_type_t)`
+    /// to maintain dyn-compatibility.
+    fn attach_typed_sink(
+        &self,
+        sink: Box<dyn Any + Send>,
+    ) -> Result<Connection, Box<dyn Any + Send>>;
+    /// The number of connected sinks.
+    fn sink_count(&self) -> usize;
+    /// Detaches all active tracing sinks.
+    fn clear_sinks(&self);
 }
+
+/// Type metadata for trace sources.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceInfo {
+    /// The fields type name.
+    pub type_name: &'static str,
+    /// The kind of trace source.
+    pub kind: SourceKind,
+    /// TODO: find out
+    pub value_form: bool,
+}
+
+/// The source of the tracing invocation
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+    /// A value change in a traced field. Sinks will be provided with an old and a new
+    /// value. Sink signatures should mirror `Fn(&T, &T)`
+    Value,
+    /// A tracing invocation that is not bound to a specific value. Each update
+    /// will only be provided with one argument of type `T`. Useful for non-field
+    /// tracing (e.g. PCAP captures)
+    Event,
+}
+
 /// An accessor entry bound to its object: the member a `Members::visit` callback sees
 /// for entries declared with `{ get: .., set: .. }`. It exists only for the duration
 /// of the callback.
@@ -241,9 +254,19 @@ impl<C: Send + Sync> Member for Bound<'_, C> {
 }
 
 impl<C: Send + Sync> ValueField for Bound<'_, C> {
+    fn field_info(&self) -> FieldInfo {
+        FieldInfo {
+            type_name: "<accessor>",
+            construct_only: false, // an accessor has no freeze of its own
+            frozen: false,
+            read_only: self.set.is_none(),
+        }
+    }
+
     fn field_get_value(&self) -> Value {
         (self.get)(self.obj)
     }
+
     fn field_assign_value(&self, v: Box<dyn PropType>) -> Result<(), PropError> {
         let set = self.set.ok_or(PropError::ReadOnly)?;
         let val = match (&*v as &dyn Any).downcast_ref::<Value>() {
@@ -252,6 +275,7 @@ impl<C: Send + Sync> ValueField for Bound<'_, C> {
         };
         set(self.obj, &val)
     }
+
     /// A setter cannot be dry-run, so without a `check` hook only read-only-ness is checked.
     fn field_check_value(&self, v: &Value) -> Result<(), PropError> {
         if self.set.is_none() {
@@ -262,22 +286,12 @@ impl<C: Send + Sync> ValueField for Bound<'_, C> {
             None => Ok(()),
         }
     }
+
     fn field_freeze(&self) {}
-    fn field_type(&self) -> &'static str {
-        "<accessor>"
-    }
-    fn field_construct_only(&self) -> bool {
-        false
-    }
-    fn field_frozen(&self) -> bool {
-        false
-    }
-    fn field_read_only(&self) -> bool {
-        self.set.is_none()
-    }
 }
 
 /// Generic helpers over [`Members`] (kept out of the trait so it stays object safe).
+#[allow(missing_docs)]
 pub trait MembersExt: Members {
     fn with_member<R>(&self, i: usize, f: impl FnOnce(&dyn Member) -> R) -> R {
         let mut f = Some(f);
@@ -391,4 +405,15 @@ const fn str_eq(a: &str, b: &str) -> bool {
         i += 1;
     }
     true
+}
+
+#[doc(hidden)]
+pub fn freeze_members<M: Members + ?Sized>(m: &M) {
+    for i in m.type_info().indices() {
+        m.with_member(i, |mem| {
+            if let Some(f) = mem.field() {
+                f.field_freeze()
+            }
+        });
+    }
 }

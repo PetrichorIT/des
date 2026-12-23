@@ -6,26 +6,6 @@ use std::{
     },
 };
 
-use serde_norway::Value;
-
-use crate::node::members::{Prop, PropType};
-
-/// A sink that can receive updates (notify) from a property.
-/// Can either receive values as is, or in their yaml repr.
-pub(crate) enum PropSink<T> {
-    Typed(Arc<dyn Fn(&T, &T) + Send + Sync>),
-    Value(Arc<dyn Fn(&Value, &Value) + Send + Sync>),
-}
-
-impl<T> Clone for PropSink<T> {
-    fn clone(&self) -> Self {
-        match self {
-            PropSink::Typed(f) => PropSink::Typed(f.clone()),
-            PropSink::Value(f) => PropSink::Value(f.clone()),
-        }
-    }
-}
-
 /// A list of sinks. Cheap to test for emptiness, so an unobserved source costs
 /// one atomic load.
 #[derive(Debug)]
@@ -180,46 +160,6 @@ impl Connections {
     pub fn forget(self) {
         for c in self.0 {
             c.forget();
-        }
-    }
-}
-
-impl<T: PropType + Clone> Prop<T> {
-    /// Observe every assignment as `(old, new)`. Fires on every set, not only when the value changed.
-    ///
-    /// The sink runs in the setting thread after the lock is released: it may read or set
-    /// this property again (the nested notification is delivered depth-first). Concurrent
-    /// setters may deliver their notifications out of order.
-    pub fn observe(&self, f: impl Fn(&T, &T) + Send + Sync + 'static) -> Connection {
-        Connection::attach_to(&self.obs, PropSink::Typed(Arc::new(f)))
-    }
-
-    /// Like `observe`, with `Value`s. The conversion is done once per assignment,
-    /// and only if at least one such sink is connected.
-    pub fn observe_value(&self, f: impl Fn(&Value, &Value) + Send + Sync + 'static) -> Connection {
-        Connection::attach_to(&self.obs, PropSink::Value(Arc::new(f)))
-    }
-
-    /// The number of tracing observers interested in this property.
-    pub fn observer_count(&self) -> usize {
-        self.obs.len()
-    }
-
-    /// Disconnects all existing observers from this property.
-    pub fn clear_observers(&self) {
-        self.obs.clear();
-    }
-
-    pub(crate) fn notify(&self, old: &T, new: &T) {
-        let mut vals: Option<(Value, Value)> = None;
-        for s in self.obs.snapshot() {
-            match s {
-                PropSink::Typed(f) => f(old, new),
-                PropSink::Value(f) => {
-                    let (o, n) = vals.get_or_insert_with(|| (old.as_value(), new.as_value()));
-                    f(o, n)
-                }
-            }
         }
     }
 }

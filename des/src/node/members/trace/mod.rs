@@ -19,14 +19,315 @@ use std::sync::Arc;
 use serde_norway::Value;
 
 use crate::node::members::{
-    Connection, Connections, Listeners, Member, Members, MembersExt, NoValueForm, PropType,
-    SelectError, Source, yaml,
+    FieldInfo, Member, Members, MembersExt, NoValueForm, Prop, PropError, PropType, SelectError,
+    Source, SourceInfo, SourceKind, ValueField, yaml,
 };
 use crate::node::{Node, ObjUID, Ptr};
 
-// ====================================================================
-// the extension trait
-// ====================================================================
+mod sink;
+pub use self::sink::*;
+
+#[cfg(test)]
+mod tests;
+
+/// An event trace source, the equivalent of ns-3's `TracedCallback`. The payload
+/// is a single `A`; use a tuple or a struct for several values. `A` needs no serde
+/// and no `PropType`.
+#[derive(Debug)]
+pub struct Trace<A: 'static> {
+    sinks: Arc<Listeners<EventSink<A>>>,
+    to_value: Option<fn(&A) -> Value>,
+}
+
+impl<A: 'static> Default for Trace<A> {
+    fn default() -> Self {
+        Trace::new()
+    }
+}
+
+impl<A: 'static> Trace<A> {
+    /// Typed sinks only.
+    pub fn new() -> Self {
+        Trace {
+            sinks: Arc::new(Listeners::default()),
+            to_value: None,
+        }
+    }
+
+    /// Typed sinks with custom convertres.
+    pub fn with_converter(to_value: fn(&A) -> Value) -> Self {
+        Trace {
+            sinks: Arc::new(Listeners::default()),
+            to_value: Some(to_value),
+        }
+    }
+
+    /// Deliver `a` to every sink, in connection order, in the calling thread.
+    /// No lock is held while sinks run, so a sink may connect, disconnect or fire again.
+    pub fn fire(&self, a: &A) {
+        if self.sinks.is_empty() {
+            return;
+        }
+        let mut val: Option<Value> = None;
+        for s in self.sinks.snapshot() {
+            match s {
+                EventSink::Typed(f) => f(a),
+                EventSink::Value(f) => {
+                    let conv = self
+                        .to_value
+                        .expect("value sinks are only connected when a converter exists");
+                    f(val.get_or_insert_with(|| conv(a)))
+                }
+            }
+        }
+    }
+
+    /// Connect a typed sink to this trace source
+    pub fn connect(&self, f: impl Fn(&A) + Send + Sync + 'static) -> Connection {
+        Connection::attach_to(&self.sinks, EventSink::Typed(Arc::new(f)))
+    }
+
+    /// A generic sink; refused if this source has no `Value` form.
+    pub fn connect_value(
+        &self,
+        f: impl Fn(&Value) + Send + Sync + 'static,
+    ) -> Result<Connection, NoValueForm> {
+        if self.to_value.is_none() {
+            return Err(NoValueForm);
+        }
+        Ok(Connection::attach_to(
+            &self.sinks,
+            EventSink::Value(Arc::new(f)),
+        ))
+    }
+
+    /// The number of connected sinks
+    pub fn sink_count(&self) -> usize {
+        self.sinks.len()
+    }
+
+    /// Detaches all sinks.
+    pub fn clear_sinks(&self) {
+        self.sinks.clear();
+    }
+}
+
+impl<A: PropType> Trace<A> {
+    /// A source whose payload can also be handed to generic sinks as a `Value`.
+    pub fn with_value() -> Self {
+        Trace {
+            sinks: Arc::new(Listeners::default()),
+            to_value: Some(<A as PropType>::as_value),
+        }
+    }
+}
+
+impl<A: 'static> Source for Trace<A> {
+    fn source_info(&self) -> SourceInfo {
+        SourceInfo {
+            kind: SourceKind::Event,
+            type_name: type_name::<A>(),
+            value_form: self.to_value.is_some(),
+        }
+    }
+    fn attach_value_sink(&self, sink: ValueSink) -> Result<Connection, NoValueForm> {
+        self.connect_value(move |v| sink(None, v)) // an event has no old value
+    }
+
+    fn attach_typed_sink(&self, s: Box<dyn Any + Send>) -> Result<Connection, Box<dyn Any + Send>> {
+        s.downcast::<Arc<dyn Fn(&A) + Send + Sync>>()
+            .map(|f| self.connect(move |a| f(a)))
+    }
+
+    fn sink_count(&self) -> usize {
+        self.sinks.len()
+    }
+
+    fn clear_sinks(&self) {
+        self.sinks.clear()
+    }
+}
+
+impl<A: 'static> Member for Trace<A> {
+    fn source(&self) -> Option<&dyn Source> {
+        Some(self)
+    }
+}
+
+/// A [`Prop`] plus a [`Trace`] of `(old, new)` pairs. `T: Clone` is needed here and only
+/// here, to hand observers the old and the new value after the lock is released; it is
+/// paid only while someone observes. Both parts are private: every write goes through
+/// this type, so none can skip the trace.
+pub struct Traced<T: PropType + Clone> {
+    prop: Prop<T>,
+    trace: Trace<(T, T)>,
+}
+
+fn pair_value<T: PropType>(c: &(T, T)) -> Value {
+    yaml::seq(vec![c.0.as_value(), c.1.as_value()])
+}
+
+impl<T: PropType + Clone> Traced<T> {
+    /// Creates a new prop that is traced.
+    #[must_use]
+    pub fn new(prop: Prop<T>) -> Self {
+        Traced {
+            prop,
+            trace: Trace::with_converter(pair_value::<T>),
+        }
+    }
+
+    /// Retrieves the contained value by cloning it.
+    pub fn get(&self) -> T {
+        self.prop.get()
+    }
+
+    /// See [`Prop::with`].
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        self.prop.with(f)
+    }
+
+    /// See [`Prop::value`].
+    pub fn value(&self) -> Value {
+        self.prop.value()
+    }
+
+    /// See [`Prop::is_construct_only`].
+    pub fn is_construct_only(&self) -> bool {
+        self.prop.is_construct_only()
+    }
+
+    /// See [`Prop::is_frozen`].
+    pub fn is_frozen(&self) -> bool {
+        self.prop.is_frozen()
+    }
+
+    /// See [`Prop::freeze`].
+    pub fn freeze(&self) {
+        self.prop.freeze()
+    }
+
+    /// See [`Prop::check`].
+    pub fn check(&self, v: &Value) -> Result<(), PropError> {
+        self.prop.check(v)
+    }
+
+    /// Sets the value of the `Prop`. See [`Prop::set`] for more information.
+    ///
+    /// Observers see `(old, new)` after the lock is released, on every successful set.
+    pub fn set(&self, v: T) -> Result<(), PropError> {
+        let new = (self.trace.sink_count() > 0).then(|| v.clone()); // one clone, only when observed
+        let old = self.prop.replace(v)?; // old taken in the same critical section
+        if let Some(new) = new {
+            self.trace.fire(&(old, new));
+        }
+        Ok(())
+    }
+
+    /// Updates the value in-place. See [`Prop::update`] for more information,
+    ///
+    /// Observers see old and new (two clones, only when observed). Honours freezing.
+    pub fn update<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, PropError> {
+        if self.trace.sink_count() == 0 {
+            return self.prop.update(f);
+        }
+        let (r, old, new) = self.prop.update(|v| {
+            let o = v.clone();
+            let r = f(v);
+            (r, o, v.clone())
+        })?;
+        self.trace.fire(&(old, new));
+        Ok(r)
+    }
+
+    /// See [`Prop::assign`]. Includes the tracing functionality of [`Traced::set`].
+    pub fn assign(&self, v: Box<dyn PropType>) -> Result<(), PropError> {
+        let t = self.prop.convert_checked(v)?;
+        self.set(t)
+    }
+
+    /// Adds a tracing sink to this `Source`. The sink will be called on each value
+    /// assigment, even if `PartialEq::eq` is the same. The sink will be called
+    /// with the old and new value as arguments.
+    ///
+    /// Values will be provided as clones of type `T`.
+    pub fn observe(&self, f: impl Fn(&T, &T) + Send + Sync + 'static) -> Connection {
+        self.trace.connect(move |c| f(&c.0, &c.1))
+    }
+
+    /// Adds a tracing sink to this `Source`. The sink will be called on each value
+    /// assigment, even if `PartialEq::eq` is the same. The sink will be called
+    /// with the old and new value as arguments.
+    ///
+    /// Values will be provided as YAML encoded value
+    pub fn observe_value(&self, f: impl Fn(&Value, &Value) + Send + Sync + 'static) -> Connection {
+        self.trace
+            .connect_value(move |v| match yaml::as_pair(v) {
+                Some((o, n)) => f(o, n),
+                None => debug_assert!(false, "a Traced converter always yields a pair"),
+            })
+            .expect("a Traced trace is built with a converter")
+    }
+}
+
+impl<T: PropType + Clone + fmt::Debug> fmt::Debug for Traced<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Traced")
+            .field("prop", &self.prop)
+            .field("observers", &self.trace.sink_count())
+            .finish()
+    }
+}
+
+impl<T: PropType + Clone> ValueField for Traced<T> {
+    fn field_info(&self) -> FieldInfo {
+        self.prop.field_info()
+    }
+    fn field_get_value(&self) -> Value {
+        self.value()
+    }
+    fn field_assign_value(&self, v: Box<dyn PropType>) -> Result<(), PropError> {
+        self.assign(v)
+    } // through `set`: traced
+    fn field_check_value(&self, v: &Value) -> Result<(), PropError> {
+        self.check(v)
+    }
+    fn field_freeze(&self) {
+        self.freeze()
+    }
+}
+
+impl<T: PropType + Clone> Source for Traced<T> {
+    fn source_info(&self) -> SourceInfo {
+        SourceInfo {
+            kind: SourceKind::Value,
+            type_name: type_name::<T>(),
+            value_form: true,
+        }
+    }
+    fn attach_value_sink(&self, sink: ValueSink) -> Result<Connection, NoValueForm> {
+        Ok(self.observe_value(move |o, n| sink(Some(o), n)))
+    }
+    fn attach_typed_sink(&self, s: Box<dyn Any + Send>) -> Result<Connection, Box<dyn Any + Send>> {
+        s.downcast::<Arc<dyn Fn(&T, &T) + Send + Sync>>()
+            .map(|f| self.observe(move |o, n| f(o, n)))
+    }
+    fn sink_count(&self) -> usize {
+        self.trace.sink_count()
+    }
+    fn clear_sinks(&self) {
+        self.trace.clear_sinks()
+    }
+}
+
+impl<T: PropType + Clone> Member for Traced<T> {
+    fn field(&self) -> Option<&dyn ValueField> {
+        Some(self)
+    }
+    fn source(&self) -> Option<&dyn Source> {
+        Some(self)
+    }
+}
 
 /// Connect sinks to the observable members of any object that has a member table.
 pub trait Traceable: Members {
@@ -52,7 +353,7 @@ pub trait Traceable: Members {
 
     /// A generic sink. For a value source it gets `(Some(old), new)`, for an event `(None, payload)`.
     fn connect_value(&self, name: &str, sink: ValueSink) -> Result<Connection, TraceError> {
-        self.with_source(name, |s| s.attach_value(sink))?
+        self.with_source(name, |s| s.attach_value_sink(sink))?
             .map_err(|NoValueForm| TraceError::NoValueForm {
                 source: name.into(),
             })
@@ -64,11 +365,14 @@ pub trait Traceable: Members {
         name: &str,
         sink: Box<dyn Any + Send>,
     ) -> Result<Connection, TraceError> {
-        self.with_source(name, |s| s.attach_typed(sink).map_err(|_| s.source_type()))?
-            .map_err(|t| TraceError::SinkType {
-                source: name.into(),
-                expected: format!("Fn(&{t})"),
-            })
+        self.with_source(name, |s| {
+            s.attach_typed_sink(sink)
+                .map_err(|_| s.source_info().type_name)
+        })?
+        .map_err(|t| TraceError::SinkType {
+            source: name.into(),
+            expected: format!("Fn(&{t})"),
+        })
     }
 
     /// Remove every sink from every source of this object.
@@ -76,7 +380,7 @@ pub trait Traceable: Members {
         for i in 0..self.type_info().members.len() {
             self.with_member(i, |m| {
                 if let Some(s) = m.source() {
-                    s.clear()
+                    s.clear_sinks()
                 }
             });
         }
@@ -116,6 +420,7 @@ enum EventSink<A> {
     Typed(Arc<dyn Fn(&A) + Send + Sync>),
     Value(Arc<dyn Fn(&Value) + Send + Sync>),
 }
+
 impl<A> Clone for EventSink<A> {
     fn clone(&self) -> Self {
         match self {
@@ -125,105 +430,12 @@ impl<A> Clone for EventSink<A> {
     }
 }
 
-/// An event trace source, the equivalent of ns-3's `TracedCallback`. The payload
-/// is a single `A`; use a tuple or a struct for several values. `A` needs no serde
-/// and no `PropType`.
-pub struct Trace<A: 'static> {
-    sinks: Arc<Listeners<EventSink<A>>>,
-    to_value: Option<fn(&A) -> Value>,
-}
-
-impl<A: 'static> Default for Trace<A> {
-    fn default() -> Self {
-        Trace::new()
-    }
-}
-
-impl<A: 'static> Trace<A> {
-    /// Typed sinks only.
-    pub fn new() -> Self {
-        Trace {
-            sinks: Arc::new(Listeners::default()),
-            to_value: None,
+impl<A> fmt::Debug for EventSink<A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Typed(_) => f.debug_tuple("EventSink").field(&"Typed").finish(),
+            Self::Value(_) => f.debug_tuple("EventSink").field(&"Value").finish(),
         }
-    }
-
-    /// Deliver `a` to every sink, in connection order, in the calling thread.
-    /// No lock is held while sinks run, so a sink may connect, disconnect or fire again.
-    pub fn fire(&self, a: &A) {
-        if self.sinks.is_empty() {
-            return;
-        }
-        let mut val: Option<Value> = None;
-        for s in self.sinks.snapshot() {
-            match s {
-                EventSink::Typed(f) => f(a),
-                EventSink::Value(f) => {
-                    let conv = self
-                        .to_value
-                        .expect("value sinks are only connected when a converter exists");
-                    f(val.get_or_insert_with(|| conv(a)))
-                }
-            }
-        }
-    }
-    pub fn connect(&self, f: impl Fn(&A) + Send + Sync + 'static) -> Connection {
-        Connection::attach_to(&self.sinks, EventSink::Typed(Arc::new(f)))
-    }
-    /// A generic sink; refused if this source has no `Value` form.
-    pub fn connect_value(
-        &self,
-        f: impl Fn(&Value) + Send + Sync + 'static,
-    ) -> Result<Connection, NoValueForm> {
-        if self.to_value.is_none() {
-            return Err(NoValueForm);
-        }
-        Ok(Connection::attach_to(
-            &self.sinks,
-            EventSink::Value(Arc::new(f)),
-        ))
-    }
-    pub fn sink_count(&self) -> usize {
-        self.sinks.len()
-    }
-    pub fn clear_sinks(&self) {
-        self.sinks.clear();
-    }
-}
-impl<A: PropType> Trace<A> {
-    /// A source whose payload can also be handed to generic sinks as a `Value`.
-    pub fn with_value() -> Self {
-        Trace {
-            sinks: Arc::new(Listeners::default()),
-            to_value: Some(<A as PropType>::as_value),
-        }
-    }
-}
-
-impl<A: 'static> Source for Trace<A> {
-    fn source_type(&self) -> &'static str {
-        type_name::<A>()
-    }
-    fn has_value_form(&self) -> bool {
-        self.to_value.is_some()
-    }
-    fn attach_value(&self, sink: ValueSink) -> Result<Connection, NoValueForm> {
-        Trace::connect_value(self, move |v| sink(None, v))
-    }
-    fn attach_typed(&self, sink: Box<dyn Any + Send>) -> Result<Connection, Box<dyn Any + Send>> {
-        let f = sink.downcast::<Arc<dyn Fn(&A) + Send + Sync>>()?;
-        Ok(self.connect(move |a| f(a)))
-    }
-    fn sink_count(&self) -> usize {
-        Trace::sink_count(self)
-    }
-    fn clear(&self) {
-        self.clear_sinks()
-    }
-}
-impl<A: 'static> Member for Trace<A> {
-    fn source(&self) -> Option<&dyn Source> {
-        Some(self)
     }
 }
 
@@ -232,6 +444,7 @@ impl<A: 'static> Member for Trace<A> {
 // ====================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(missing_docs)]
 pub enum TraceError {
     UnknownSource {
         source: String,
@@ -289,8 +502,11 @@ impl std::error::Error for TraceError {}
 /// declared one, so it is stable across compiler versions.
 #[derive(Clone, Copy, Debug)]
 pub struct Context {
+    /// The object that dispatched this tracing event.
     pub uid: ObjUID,
+    /// The fields type name.
     pub type_name: &'static str,
+    /// The fields source kind.
     pub source: &'static str,
 }
 
@@ -415,7 +631,7 @@ pub fn describe_sources(node: &Arc<Node>) -> Vec<String> {
             let meta = &p.type_info().members[i];
             let line = p.with_member(i, |m| {
                 let s = m.source()?;
-                let typed_only = if s.has_value_form() {
+                let typed_only = if s.source_info().value_form {
                     ""
                 } else {
                     ", typed only"
@@ -425,7 +641,7 @@ pub fn describe_sources(node: &Arc<Node>) -> Vec<String> {
                     p.type_info().name,
                     p.uid().id(),
                     meta.name,
-                    s.source_type(),
+                    s.source_info().type_name,
                     s.sink_count(),
                     meta.help
                 ))

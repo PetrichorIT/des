@@ -11,12 +11,6 @@ use crate::{
     runtime::NodeEventKind,
 };
 
-/// A trait to hook into the lifecycle hooks of the simulation enviroment
-pub trait Lifecycle {
-    fn at_sim_start(&self) {}
-    fn at_sim_end(&self) {}
-}
-
 // # Main API
 
 impl Node {

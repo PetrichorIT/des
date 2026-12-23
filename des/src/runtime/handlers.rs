@@ -5,6 +5,7 @@ use crate::{
     message::Message,
     module::{Module, current},
     node::{self, Object, fail_with_error},
+    object,
     p2p::PointToPointDevice,
     runtime::IntoModuleTree,
 };
@@ -314,7 +315,16 @@ impl AsyncObjectHandler {
     }
 }
 
-impl Object for AsyncObjectHandler {
+object!(AsyncObjectHandler; {
+    fn receive_from(&self, msg: Message) {
+        if let Err(e) = self.tx.get().expect("no init").try_send(msg) {
+            assert!(
+                !self.require_recv,
+                "failed to receive an incoming packet: {e}"
+            );
+        }
+    }
+
     fn at_sim_start(&self) {
         let (tx, rx) = mpsc::channel(8);
         self.tx.set(tx).expect("was set before");
@@ -335,16 +345,7 @@ impl Object for AsyncObjectHandler {
             }
         }
     }
-
-    fn receive_from(&self, msg: Message) {
-        if let Err(e) = self.tx.get().expect("no init").try_send(msg) {
-            assert!(
-                !self.require_recv,
-                "failed to receive an incoming packet: {e}"
-            );
-        }
-    }
-}
+});
 
 cfg_async! {
     use tokio::{

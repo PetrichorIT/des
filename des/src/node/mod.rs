@@ -260,22 +260,6 @@ pub trait Object: Send + Sync + 'static {
         let _ = registrar;
     }
 
-    #[doc(hidden)]
-    fn type_name() -> &'static str
-    where
-        Self: Sized,
-    {
-        type_name::<Self>()
-    }
-
-    #[doc(hidden)]
-    fn me(&self) -> Option<&Me<Self>>
-    where
-        Self: Sized,
-    {
-        None
-    }
-
     /// A function that is run at the start of each simulation,
     /// for each module. The order in which modules are called is not guranteed
     /// but the stage numbers are. That means that all stage-0 calls for all modules
@@ -313,6 +297,22 @@ pub trait Object: Send + Sync + 'static {
     /// May return an error if the module deems the simulation has failed.
     fn at_sim_end(&self) -> Result<(), Error> {
         Ok(())
+    }
+
+    #[doc(hidden)]
+    fn type_name() -> &'static str
+    where
+        Self: Sized,
+    {
+        type_name::<Self>()
+    }
+
+    #[doc(hidden)]
+    fn me(&self) -> Option<&Me<Self>>
+    where
+        Self: Sized,
+    {
+        None
     }
 
     ///

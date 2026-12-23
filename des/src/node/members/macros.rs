@@ -21,10 +21,10 @@ macro_rules! members {
     (@def $d:expr) => { Some(|| $crate::node::members::PropType::as_value(&$d)) };
 
     (@opt_set $ty:ty;) => { None };
-    (@opt_set $ty:ty; $p:path) => { Some($p as fn(&$ty, &$crate::Value) -> ::core::result::Result<(), $crate::PropError>) };
+    (@opt_set $ty:ty; $p:path) => { Some($p as fn(&$ty, &$crate::node::members::Value) -> ::core::result::Result<(), $crate::node::members::PropError>) };
 
     (@opt_src $ty:ty;) => { None };
-    (@opt_src $ty:ty; $f:ident) => { Some({ fn s(c: &$ty) -> &dyn $crate::Source { &c.$f } s }) };
+    (@opt_src $ty:ty; $f:ident) => { Some({ fn s(c: &$ty) -> &dyn $crate::node::members::Source { &c.$f } s }) };
 
     ($ty:ty as $tname:literal {
         $( $name:literal =>
@@ -55,9 +55,9 @@ macro_rules! members {
                 $(
                     $( if i == k { return f(&self.$field); } )?
                     $( if i == k {
-                        let b = $crate::Bound {
+                        let b = $crate::node::members::Bound {
                             obj: self,
-                            get: $get as fn(&$ty) -> $crate::Value,
+                            get: $get as fn(&$ty) -> $crate::node::members::Value,
                             set: $crate::members!(@opt_set $ty; $($set)?),
                             check: $crate::members!(@opt_set $ty; $($chk)?),
                             source: $crate::members!(@opt_src $ty; $($src)?),
@@ -69,5 +69,41 @@ macro_rules! members {
                 ::core::panic!("member index {} out of range", i)
             }
         }
+    };
+}
+
+/// `object!` and `members!` in one declaration, so the `Members` view cannot be
+/// forgotten. Needs `object!` in scope (`use node7_framework::*`).
+///
+/// ```text
+/// component!(Ethernet { me } as "Ethernet": NetDevice; members {
+///     "Mtu" => mtu: "help",
+///     "Drop" => drops,
+/// });
+/// component!(Hub { me } as "Hub"; start: Hub::on_start; { fn at_sim_end(&self) {} }; members { "Ev" => ev });
+/// ```
+///
+/// **Freezing.** The generated `at_sim_start` freezes this object's construct-only
+/// properties, then calls `start` (a path to a `fn(&Self)`) if given. So `Node::sim_start`
+/// enforces construct-only without a separate call. Objects start in insertion order: a
+/// start hook of an earlier object can still set a construct-only property of a later
+/// one. Because `at_sim_start` is generated, the `{ items }` clause must not define it;
+/// put that code in `start`.
+#[macro_export]
+macro_rules! component {
+    ($ty:ty $({ $me:ident })? as $tname:literal $(: $($tr:path),+ $(,)?)?
+        $(; start: $start:path)? $(; end: $end:path)? $(; { $($item:item)* })? ; members { $($members:tt)+ }) => {
+            $crate::object!($ty $({ $me })? : $($($tr,)+)? $crate::node::members::Members ; {
+                fn at_sim_start(&self) {
+                    $crate::node::members::freeze_members(self);
+                    $( $start(self); )?
+                }
+
+                fn at_sim_end(&self) -> Result<(), $crate::Error> {
+                    $( $end(self)?; )?
+                    Ok(())
+                }
+            });
+            $crate::members!($ty as $tname { $($members)+ });
     };
 }

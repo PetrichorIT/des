@@ -70,7 +70,6 @@ pub trait Configurable: Members {
     }
 
     /// Set from text: YAML first, the raw string as a fallback.
-    #[deprecated]
     fn set_text(&self, name: &str, text: &str) -> Result<(), ConfigError> {
         let mut last = None;
         for c in text_candidates(text) {
@@ -341,8 +340,8 @@ impl Node {
         for p in self.configurables() {
             let id = id_of(&p);
             each_settable(&p, |meta, f| {
-                let mode = match (f.field_construct_only(), f.field_frozen()) {
-                    _ if f.field_read_only() => "read-only",
+                let mode = match (f.field_info().construct_only, f.field_info().read_only) {
+                    _ if f.field_info().read_only => "read-only",
                     (false, _) => "settable",
                     (true, false) => "construct-only",
                     (true, true) => "frozen",
@@ -350,7 +349,7 @@ impl Node {
                 out.push(format!(
                     "{id}.{}: {} = {} [{mode}] {}",
                     meta.name,
-                    f.field_type(),
+                    f.field_info().type_name,
                     yaml::to_string(&f.field_get_value()),
                     meta.help
                 ));

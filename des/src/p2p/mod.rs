@@ -330,14 +330,7 @@ impl Debug for PointToPointDevice {
     }
 }
 
-impl Object for PointToPointDevice {
-    fn me(&self) -> Option<&Me<Self>>
-    where
-        Self: Sized,
-    {
-        Some(&self.me)
-    }
-
+object!(PointToPointDevice { me }; {
     fn at_sim_start(&self) {
         if self.dispatch_ptr.borrow().is_none() {
             let Some(handler) =
@@ -350,7 +343,7 @@ impl Object for PointToPointDevice {
             self.dispatch_ptr.borrow_mut().replace(handler);
         }
     }
-}
+});
 
 unsafe impl Send for PointToPointDevice {}
 unsafe impl Sync for PointToPointDevice {}
@@ -397,11 +390,11 @@ mod tests {
     }
 
     struct SendOnce;
-    impl Object for SendOnce {
+    object!(SendOnce; {
         fn at_sim_start(&self) {
             let _ = send(Message::default(), "gate");
         }
-    }
+    });
 
     #[derive(Debug, Default)]
     struct ReceiveAndCount(AtomicUsize);
@@ -450,7 +443,12 @@ mod tests {
 
     #[derive(Debug, Default)]
     struct SendOnceReceiveCount(AtomicUsize);
-    impl Object for SendOnceReceiveCount {
+
+    object!(SendOnceReceiveCount; {
+        fn receive_from(&self, _msg: Message) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+
         fn at_sim_start(&self) {
             current().gate("gate").unwrap().set_dispatch_ptr(
                 current()
@@ -461,11 +459,7 @@ mod tests {
             );
             let _ = send(Message::default(), "gate");
         }
-
-        fn receive_from(&self, _msg: Message) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
+    });
 
     #[test]
     #[serial]
@@ -500,24 +494,29 @@ mod tests {
             },
         );
 
-        a.attach_ptr(&ga);
+        let a = a.attach_ptr(&ga);
         b.attach_ptr(&gb);
+
+        a.attach(OnSimStartDo(|| {
+            println!("disptach");
+            let _ = current().send_using("gate/lan", Message::default());
+        }));
 
         let _ = sim.build().run().assert_no_err().into_result();
     }
 
     struct EchoViaGate;
     impl Object for EchoViaGate {
-        fn at_sim_start(&self) {
-            if current().path() == "a" {
-                println!("disptach");
-                let _ = current().send_using("gate/lan", Message::default());
-            }
-        }
-
         fn receive_from(&self, msg: Message) {
             println!("received");
             let _ = current().send_using("gate/lan", msg);
         }
     }
+
+    struct OnSimStartDo(fn());
+    object!(OnSimStartDo; {
+        fn at_sim_start(&self) {
+            (self.0)();
+        }
+    });
 }

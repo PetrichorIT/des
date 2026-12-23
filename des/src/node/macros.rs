@@ -15,13 +15,16 @@
 /// API.
 #[macro_export]
 macro_rules! object {
-    ($ty:ty $({ $me:ident })? $(: $($tr:path),+ $(,)?)?) => {
+    ($ty:ty $({ $me:ident })? $(: $($tr:path),+ $(,)?)? $(; { $($item:item)* })?) => {
         impl $crate::node::Object for $ty {
-            $( fn me(&self) -> Option<&$crate::Me<Self>> { Some(&self.$me) } )?
+            $( fn me(&self) -> Option<&$crate::node::Me<Self>> { Some(&self.$me) } )?
+
             #[allow(unused_variables)]
             fn views(r: &mut $crate::node::Registrar<Self>) {
                 $($( r.view::<dyn $tr>(|a| a); )+)?
             }
+
+            $($($item)*)?
         }
     };
 }
