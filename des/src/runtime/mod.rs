@@ -9,6 +9,7 @@ use crate::{
         rng::set_rng,
     },
     time::SimTime,
+    world::World,
 };
 #[cfg(feature = "cqueue")]
 use std::time::Duration;
@@ -96,6 +97,8 @@ pub struct Sim<A> {
     pub(crate) error: Vec<Error>,
 
     globals: Arc<Globals>,
+    world: Arc<World>,
+
     future_event_set: FutureEventSet<NetEvents>,
     param: RunParameters,
 }
@@ -493,6 +496,8 @@ impl<A: Debug> Debug for Sim<A> {
 
 impl<A> Drop for Sim<A> {
     fn drop(&mut self) {
+        self.world.clear();
+
         // SAFETY: Remove ctxs, since the next use of a `Sim` may occur on
         // a different thread
         unsafe {

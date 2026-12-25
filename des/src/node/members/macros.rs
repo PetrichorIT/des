@@ -99,9 +99,8 @@ macro_rules! component {
                     $( $start(self); )?
                 }
 
-                fn at_sim_end(&self) -> Result<(), $crate::Error> {
-                    $( $end(self)?; )?
-                    Ok(())
+                fn at_sim_end(&self) {
+                    $( $end(self); )?
                 }
             });
             $crate::members!($ty as $tname { $($members)+ });

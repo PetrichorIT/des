@@ -387,7 +387,7 @@ mod table {
 
     #[test]
     fn dyn_members_is_macro_registered() {
-        let node = Node::create();
+        let node = Node::unnamed();
         let e = node.add(Eth::new());
         assert!(e.cast::<dyn Members>().is_some());
         let all = node.get_all::<dyn Members>();
@@ -399,7 +399,7 @@ mod table {
 
     #[test]
     fn an_object_without_the_view_is_not_found_as_members() {
-        let node = Node::create();
+        let node = Node::unnamed();
         let b = node.add(Bare);
         node.add(Eth::new());
         assert!(b.cast::<dyn Members>().is_none());
@@ -408,7 +408,7 @@ mod table {
 
     #[test]
     fn macro_registered_extra_traits() {
-        let node = Node::create();
+        let node = Node::unnamed();
         node.add(Eth::new());
         assert_eq!(node.get_unique::<dyn Extra>().unwrap().hello(), "eth");
         assert_eq!(node.get_all::<dyn Members>().len(), 1);
@@ -637,7 +637,7 @@ mod capabilities {
 
     #[test]
     fn the_helpers_work_through_a_trait_object() {
-        let node = Node::create();
+        let node = Node::unnamed();
         node.add(Acc::new());
         let p = node.get_unique::<dyn Members>().unwrap();
         assert_eq!(p.observable_names(), ["Noted"]);
@@ -650,13 +650,13 @@ mod selecting {
 
     use crate::node::{
         Node, Ptr,
-        members::{MembersExt, SelectError, yaml::int},
+        members::{MembersExt, SelectError, config::Configurable, yaml::int},
     };
 
     use super::*;
 
     fn node_with_two_eth() -> (Arc<Node>, Ptr<Eth>, Ptr<Eth>) {
-        let node = Node::create();
+        let node = Node::unnamed();
         let a = node.add(Eth::new());
         node.add(Acc::new());
         let b = node.add(Eth::new());
@@ -677,7 +677,7 @@ mod selecting {
     }
 
     #[test]
-    fn no_match() {
+    fn no_match_wrong_type() {
         let (node, ..) = node_with_two_eth();
         for pat in ["Nope", "eth", "net", "", "Acc2"] {
             assert_eq!(
@@ -687,13 +687,13 @@ mod selecting {
             );
         }
         assert_eq!(
-            Node::create().select("Eth", |_| true).err(),
+            Node::unnamed().select("Eth", |_| true).err(),
             Some(SelectError::NoMatch)
         );
     }
 
     #[test]
-    fn the_filter_decides_what_is_kept() {
+    fn filtering() {
         let (node, a, _) = node_with_two_eth();
         let only_first = node
             .select("Eth", |m| {
@@ -716,8 +716,8 @@ mod selecting {
     }
 
     #[test]
-    fn two_rust_types_with_one_declared_name_are_ambiguous() {
-        let node = Node::create();
+    fn type_ambiguity() {
+        let node = Node::unnamed();
         node.add(TwinA {
             me: Me::new(),
             v: Prop::new(0),
@@ -740,8 +740,8 @@ mod selecting {
     }
 
     #[test]
-    fn a_filter_can_resolve_an_ambiguity() {
-        let node = Node::create();
+    fn filter_resolves_ambiguity() {
+        let node = Node::unnamed();
         node.add(TwinA {
             me: Me::new(),
             v: Prop::new(0),
@@ -758,8 +758,8 @@ mod selecting {
     }
 
     #[test]
-    fn a_short_name_can_be_ambiguous_where_the_full_name_is_not() {
-        let node = Node::create();
+    fn short_name_ambiguity() {
+        let node = Node::unnamed();
         node.add(Eth::new());
         node.add(WifiEth {
             me: Me::new(),
@@ -773,8 +773,8 @@ mod selecting {
     }
 
     #[test]
-    fn objects_that_are_not_members_are_not_selected() {
-        let node = Node::create();
+    fn bare_objects_are_ignored() {
+        let node = Node::unnamed();
         node.add(Bare);
         assert_eq!(
             node.select("Bare", |_| true).err(),
@@ -783,7 +783,7 @@ mod selecting {
     }
 
     #[test]
-    fn a_selected_pointer_keeps_its_object_and_node() {
+    fn select_provides_exact_pointer() {
         let (node, a, _) = node_with_two_eth();
         let got = node.select("net::Eth", |_| true).unwrap();
         assert!(got[0].node().same(&node));
@@ -801,5 +801,76 @@ mod selecting {
         assert_eq!(SelectError::NoMatch, SelectError::NoMatch.clone());
         assert_ne!(SelectError::NoMatch, SelectError::Ambiguous(vec![]));
         assert!(format!("{:?}", SelectError::Ambiguous(vec!["a"])).contains("Ambiguous"));
+    }
+
+    #[test]
+    fn basic_index_subselector() {
+        let (node, _, b) = node_with_two_eth();
+        b.name.set("eth4".into()).unwrap();
+
+        let got = node
+            .select("Eth[1]", |v| {
+                v.get("Name").unwrap().as_str().unwrap() == "eth4"
+            })
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(Ptr::ptr_eq(&got[0], &b));
+
+        let err = node
+            .select("Eth[0]", |v| {
+                v.get("Name").unwrap().as_str().unwrap() == "eth4"
+            })
+            .err();
+        assert_eq!(err, Some(SelectError::NoMatch));
+    }
+
+    #[test]
+    #[ignore = "TBD"]
+    fn filter_resolved_type_ambiguity_and_index_subselector() {
+        let node = Node::unnamed();
+        node.add(TwinA {
+            me: Me::new(),
+            v: Prop::new(0),
+        });
+        node.add(TwinB {
+            me: Me::new(),
+            v: Prop::new(0),
+        });
+
+        let got = node
+            .select("Twin[0]", |m| {
+                m.type_info().type_id == TypeId::of::<TwinB>()
+            })
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].type_info().type_id, TypeId::of::<TwinB>());
+
+        // Currently fails: since index is retrieved from the get_all<dyn Members> list, not the type local list
+        // TODO: fix
+    }
+
+    #[test]
+    fn index_subseletor_retains_indexes_even_with_filter() {
+        let (node, a, b) = node_with_two_eth();
+        let n0 = node.select("Eth[0]", |_| true).unwrap();
+        assert_eq!(n0.len(), 1);
+        assert!(Ptr::ptr_eq(&n0[0], &a));
+
+        let n1 = node.select("Eth[1]", |_| true).unwrap();
+        assert_eq!(n1.len(), 1);
+        assert!(Ptr::ptr_eq(&n1[0], &b));
+    }
+
+    #[test]
+    fn explicit_all_subselector() {
+        let (node, _, _) = node_with_two_eth();
+        let explicit = node.select("Eth[*]", |_| true).unwrap();
+        let implicit = node.select("Eth", |_| true).unwrap();
+
+        assert_eq!(explicit.len(), 2);
+        assert_eq!(implicit.len(), 2);
+
+        assert!(Ptr::ptr_eq(&explicit[0], &implicit[0]));
+        assert!(Ptr::ptr_eq(&explicit[1], &implicit[1]))
     }
 }

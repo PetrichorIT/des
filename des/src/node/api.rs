@@ -11,7 +11,7 @@ use crate::{
     message::Message,
     module::UnwindBehaviour,
     node::{Node, Object, Ptr},
-    runtime::{EventExecutionContext, Globals, HandlerActivationEvent, NetEvents},
+    runtime::{EventExecutionContext, HandlerActivationEvent, NetEvents},
     time::SimTime,
 };
 
@@ -139,20 +139,6 @@ pub fn schedule_event(events: NetEvents, time: SimTime) {
     EXEC_CTX.schedule_event(events, time);
 }
 
-/// Returns the globals of the runtime.
-///
-/// > *This function should only be called within the simulation*
-///
-/// # Panics
-///
-/// This function panics if the no runtime is currently active.
-/// Note that a runtime is active if a instance of [`Sim`](super::Sim) exists.
-#[must_use]
-#[track_caller]
-pub fn globals() -> Arc<Globals> {
-    current().globals()
-}
-
 /// Reports an error that will fail the current simulation. This will
 /// NOT terminate the simulation, but rather report the error at the end
 /// of the simulation.
@@ -187,38 +173,11 @@ pub(crate) fn fail_with_error(error: Error) {
     EXEC_CTX.report_failure(error);
 }
 
-const PANIC_GLOBALS_DROPPED: &str = "could not retrieve globals, simulation shutting down";
-
 impl Node {
     /// Returns the object path of the node.
     #[inline]
     pub fn path(&self) -> ObjectPath {
         self.table.read().path.clone()
-    }
-
-    #[inline]
-    pub(crate) fn set_path(&self, path: ObjectPath) {
-        self.table.write().path = path;
-    }
-
-    /// Returns a handle to the globals shared between nodes in the simulation.
-    ///
-    /// # Panics
-    ///
-    /// This function panics if the globals are dropped. This only happens in `Drop`
-    /// implementations
-    #[inline]
-    pub fn globals(&self) -> Arc<Globals> {
-        self.table
-            .read()
-            .globals
-            .upgrade()
-            .expect(PANIC_GLOBALS_DROPPED)
-    }
-
-    #[inline]
-    pub(crate) fn set_globals(&self, globals: &Arc<Globals>) {
-        self.table.write().globals = Arc::downgrade(globals);
     }
 
     /// The current unwind behaviour of this node.
@@ -236,7 +195,7 @@ impl Node {
     /// Assigns a tokio handle to be joined by the end of the simulation.
     pub fn join(&self, handle: JoinHandle<()>) {
         // assert(self is active)
-        self.table.write().proc.joining.push(handle);
+        self.exec.joining.lock().unwrap().push(handle);
     }
 
     /// Schedules an activation of this handler, with the provided closure

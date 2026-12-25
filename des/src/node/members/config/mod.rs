@@ -1,15 +1,21 @@
-//! node7 config extension: `Configurable`, an extension trait over `Members`.
+//! Config API
 //!
-//! Nothing is declared here: an object's properties come from the one table that
-//! `component!` generates, and every type that has it is `Configurable` for free
-//! (`use node7_config::Configurable`). Knows nothing about tracing.
+//! # API architecture
+//!
+//! set(node-select, type-select, prop-name, value) : free-fn
+//! node.set(type-select, prop-name, value)         : Arc<Node>
+//! member.set(prop-name, value)                    : Configurable
+//!
+//!
+//! F: set, get, check, freeze
 
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use serde_norway::Mapping;
 use serde_norway::Value;
 
-use crate::node::members::{MemberMeta, MembersExt, PropError, PropType, yaml};
+use crate::node::members::{MemberMeta, MembersExt, PropError, yaml};
 use crate::node::{Node, Ptr};
 use crate::node::{
     Object,
@@ -22,50 +28,161 @@ pub use self::error::ConfigError;
 #[cfg(test)]
 mod tests;
 
+// #####################################################################
+
+//
+// # Node level API
+//
+
+impl Node {
+    /// Add an object to a node with the overrides applied: checks the declared defaults,
+    /// applies `defaults`, and only then adds. On error the object is not added.
+    pub fn add_configured<C: Object + Members>(
+        self: &Arc<Node>,
+        obj: C,
+        defaults: &Defaults,
+    ) -> Result<Ptr<C>, ConfigError> {
+        check_defaults(&obj)?;
+        defaults.apply_to(&obj)?;
+        Ok(self.add(obj))
+    }
+
+    fn configurables(self: &Arc<Self>) -> impl Iterator<Item = Ptr<dyn Members>> {
+        self.get_all::<dyn Members>()
+            .into_iter()
+            .filter(|p| p.is_configurable())
+    }
+
+    fn configurable_targets(
+        self: &Arc<Node>,
+        ty: &str,
+    ) -> Result<Vec<Ptr<dyn Members>>, ConfigError> {
+        self.select(ty, |m| m.is_configurable())
+            .map_err(|e| ConfigError::from_select(ty, e))
+    }
+
+    // There is no config_get, since it must return a vec based on the type selector
+
+    /// Set a property on every configurable object of a type. Every target is
+    /// checked before any is set (best effort under concurrency: a freeze between the
+    /// two steps can leave a partial result). Returns how many objects were set.
+    pub fn config_set(
+        self: &Arc<Node>,
+        ty_selector: &str,
+        prop: &str,
+        value: &Value,
+    ) -> Result<usize, ConfigError> {
+        let ts = self.configurable_targets(ty_selector)?;
+        for t in &ts {
+            t.check(prop, value)?;
+        }
+        for t in &ts {
+            t.set(prop, value)?;
+        }
+        Ok(ts.len())
+    }
+
+    /// Apply a document shaped `{ TypeName: { PropName: value } }`. The whole
+    /// document is validated before anything is set. Returns the number of
+    /// (object, property) assignments.
+    pub fn config_apply(self: &Arc<Node>, doc: &Value) -> Result<usize, ConfigError> {
+        let bad = |why: &str| ConfigError::BadDocument(why.into());
+        let types = yaml::map_entries(doc)
+            .ok_or_else(|| bad("expected a mapping of type name to properties"))?;
+        let mut plan: Vec<(Ptr<dyn Members>, String, &Value)> = Vec::new();
+        for (ty, props) in types {
+            let props = yaml::map_entries(props).ok_or_else(|| {
+                ConfigError::BadDocument(format!(
+                    "{ty}: expected a mapping of property name to value"
+                ))
+            })?;
+            for (name, value) in props {
+                for t in self.configurable_targets(&ty)? {
+                    t.check(&name, value)?;
+                    plan.push((t, name.clone(), value));
+                }
+            }
+        }
+        for (t, name, value) in &plan {
+            t.set(name, value)?;
+        }
+        Ok(plan.len())
+    }
+
+    /// Freeze every construct-only property of every configurable object.
+    pub fn freeze(self: &Arc<Node>) {
+        for p in self.configurables() {
+            p.freeze();
+        }
+    }
+
+    /// `Type#id.Prop = value`, in object then declaration order.
+    pub fn config_dump(self: &Arc<Node>) -> Value {
+        let mut out = Mapping::new();
+        for p in self.configurables() {
+            let id = id_of(&p);
+            let mut mapping = Mapping::new();
+            each_settable(&p, |meta, f| {
+                mapping.insert(Value::String(meta.name.to_string()), f.field_get_value());
+            });
+            out.insert(Value::String(id), Value::Mapping(mapping));
+        }
+        Value::Mapping(out)
+    }
+
+    /// Like `dump`, with type, mode and help text.
+    pub fn config_describe(self: &Arc<Node>) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in self.configurables() {
+            let id = id_of(&p);
+            each_settable(&p, |meta, f| {
+                let mode = match (f.field_info().construct_only, f.field_info().read_only) {
+                    _ if f.field_info().read_only => "read-only",
+                    (false, _) => "settable",
+                    (true, false) => "construct-only",
+                    (true, true) => "frozen",
+                };
+                out.push(format!(
+                    "{id}.{}: {} = {} [{mode}] {}",
+                    meta.name,
+                    f.field_info().type_name,
+                    yaml::to_string(&f.field_get_value()),
+                    meta.help
+                ));
+            });
+        }
+        out
+    }
+}
+
+//
+// # Object level API
+//
+
 /// Get and set the properties of any object that has a member table.
 ///
 /// This is an extension to the `Members` trait that enables config like
 /// access to the exposed fields. This only works for members that have
 /// a `dyn ValueField`.
+///
+/// Properties are identified on an exact-match basis by their `name`
+/// using `str::eq`.
 pub trait Configurable: Members {
     /// Retrieves the value of a member as a YAML value.
     fn get(&self, name: &str) -> Result<Value, ConfigError> {
-        self.with_field(name, |f| f.field_get_value())
+        with_field(self, name, |f| f.field_get_value())
     }
 
     /// Set the value of a member using a YAML value.
     fn set(&self, name: &str, value: &Value) -> Result<(), ConfigError> {
-        self.set_boxed(name, Box::new(value.clone()))
-    }
-
-    /// Run `f` on the settable member `name`. A field member is the field itself; an
-    /// accessor member exists only for the duration of the call.
-    fn with_field<R>(
-        &self,
-        name: &str,
-        f: impl FnOnce(&dyn ValueField) -> R,
-    ) -> Result<R, ConfigError> {
-        let Some(i) = self.type_info().index_of(name) else {
-            return Err(ConfigError::UnknownProp {
-                prop: name.into(),
-                known: self.settable_names(),
-            });
-        };
-        self.with_member(i, |m| match m.field() {
-            Some(field) => Ok(f(field)),
-            None => Err(ConfigError::NotAProperty { prop: name.into() }),
-        })
-    }
-
-    /// Set from any boxed `PropType`; the property's `transform` decides what it accepts.
-    fn set_boxed(&self, name: &str, v: Box<dyn PropType>) -> Result<(), ConfigError> {
-        self.with_field(name, |f| f.field_assign_value(v))?
+        let boxed = Box::new(value.clone());
+        with_field(self, name, |f| f.field_assign_value(boxed))?
             .map_err(|e| ConfigError::from_prop_error(name, e))
     }
 
     /// Would `set` succeed? Exact for `Prop` members; for an accessor, as good as its `check` hook.
     fn check(&self, name: &str, value: &Value) -> Result<(), ConfigError> {
-        self.with_field(name, |f| f.field_check_value(value))?
+        with_field(self, name, |f| f.field_check_value(value))?
             .map_err(|e| ConfigError::from_prop_error(name, e))
     }
 
@@ -98,6 +215,24 @@ pub trait Configurable: Members {
         }
     }
 }
+
+fn with_field<R, T: Members + ?Sized>(
+    m: &T,
+    name: &str,
+    f: impl FnOnce(&dyn ValueField) -> R,
+) -> Result<R, ConfigError> {
+    let Some(i) = m.type_info().index_of(name) else {
+        return Err(ConfigError::UnknownProp {
+            prop: name.into(),
+            known: m.settable_names(),
+        });
+    };
+    m.with_member(i, |m| match m.field() {
+        Some(field) => Ok(f(field)),
+        None => Err(ConfigError::NotAProperty { prop: name.into() }),
+    })
+}
+
 impl<T: Members + ?Sized> Configurable for T {}
 
 /// YAML-typed candidates for a text: the parsed value first, then the raw
@@ -236,127 +371,6 @@ pub fn check_defaults<M: Members + ?Sized>(obj: &M) -> Result<(), ConfigError> {
         }
     }
     Ok(())
-}
-
-impl Node {
-    /// Add an object to a node with the overrides applied: checks the declared defaults,
-    /// applies `defaults`, and only then adds. On error the object is not added.
-    pub fn add_configured<C: Object + Members>(
-        self: &Arc<Node>,
-        obj: C,
-        defaults: &Defaults,
-    ) -> Result<Ptr<C>, ConfigError> {
-        check_defaults(&obj)?;
-        defaults.apply_to(&obj)?;
-        Ok(self.add(obj))
-    }
-
-    fn configurables(self: &Arc<Self>) -> impl Iterator<Item = Ptr<dyn Members>> {
-        self.get_all::<dyn Members>()
-            .into_iter()
-            .filter(|p| p.is_configurable())
-    }
-
-    fn configurable_targets(
-        self: &Arc<Node>,
-        ty: &str,
-    ) -> Result<Vec<Ptr<dyn Members>>, ConfigError> {
-        self.select(ty, |m| m.is_configurable())
-            .map_err(|e| ConfigError::from_select(ty, e))
-    }
-
-    /// Set a property on every configurable object of a type. Every target is
-    /// checked before any is set (best effort under concurrency: a freeze between the
-    /// two steps can leave a partial result). Returns how many objects were set.
-    pub fn config_set(
-        self: &Arc<Node>,
-        ty: &str,
-        prop: &str,
-        value: &Value,
-    ) -> Result<usize, ConfigError> {
-        let ts = self.configurable_targets(ty)?;
-        for t in &ts {
-            t.check(prop, value)?;
-        }
-        for t in &ts {
-            t.set(prop, value)?;
-        }
-        Ok(ts.len())
-    }
-
-    /// Apply a document shaped `{ TypeName: { PropName: value } }`. The whole
-    /// document is validated before anything is set. Returns the number of
-    /// (object, property) assignments.
-    pub fn config_apply(self: &Arc<Node>, doc: &Value) -> Result<usize, ConfigError> {
-        let bad = |why: &str| ConfigError::BadDocument(why.into());
-        let types = yaml::map_entries(doc)
-            .ok_or_else(|| bad("expected a mapping of type name to properties"))?;
-        let mut plan: Vec<(Ptr<dyn Members>, String, &Value)> = Vec::new();
-        for (ty, props) in types {
-            let props = yaml::map_entries(props).ok_or_else(|| {
-                ConfigError::BadDocument(format!(
-                    "{ty}: expected a mapping of property name to value"
-                ))
-            })?;
-            for (name, value) in props {
-                for t in self.configurable_targets(&ty)? {
-                    t.check(&name, value)?;
-                    plan.push((t, name.clone(), value));
-                }
-            }
-        }
-        for (t, name, value) in &plan {
-            t.set(name, value)?;
-        }
-        Ok(plan.len())
-    }
-
-    /// Freeze every construct-only property of every configurable object.
-    pub fn freeze(self: &Arc<Node>) {
-        for p in self.configurables() {
-            p.freeze();
-        }
-    }
-
-    /// `Type#id.Prop = value`, in object then declaration order.
-    pub fn dump(self: &Arc<Node>) -> Vec<String> {
-        let mut out = Vec::new();
-        for p in self.configurables() {
-            let id = id_of(&p);
-            each_settable(&p, |meta, f| {
-                out.push(format!(
-                    "{id}.{} = {}",
-                    meta.name,
-                    yaml::to_string(&f.field_get_value())
-                ))
-            });
-        }
-        out
-    }
-
-    /// Like `dump`, with type, mode and help text.
-    pub fn describe(self: &Arc<Node>) -> Vec<String> {
-        let mut out = Vec::new();
-        for p in self.configurables() {
-            let id = id_of(&p);
-            each_settable(&p, |meta, f| {
-                let mode = match (f.field_info().construct_only, f.field_info().read_only) {
-                    _ if f.field_info().read_only => "read-only",
-                    (false, _) => "settable",
-                    (true, false) => "construct-only",
-                    (true, true) => "frozen",
-                };
-                out.push(format!(
-                    "{id}.{}: {} = {} [{mode}] {}",
-                    meta.name,
-                    f.field_info().type_name,
-                    yaml::to_string(&f.field_get_value()),
-                    meta.help
-                ));
-            });
-        }
-        out
-    }
 }
 
 // ====================================================================

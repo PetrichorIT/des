@@ -3,6 +3,8 @@ use serial_test::serial;
 use super::*;
 use std::sync::Arc;
 
+mod exec;
+
 trait NetDevice: Send + Sync {
     fn mtu(&self) -> u16;
 }

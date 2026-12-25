@@ -29,7 +29,7 @@ use serde_norway::{Value, from_str};
 use crate::{
     ObjectPath, Sim,
     gate::{GateClusterRef, GateRef},
-    module::{Cfg, ModuleRef, Props, UnwindBehaviour},
+    module::{Cfg, ModuleRef, UnwindBehaviour},
     node::{Node, NodePtr, Object, Ptr},
     p2p::PointToPointDevice,
     processing::ProcessingStack,
@@ -38,6 +38,7 @@ use crate::{
         limit::RuntimeLimit, set_rng,
     },
     time::SimTime,
+    world::World,
 };
 
 mod cfg;
@@ -73,6 +74,7 @@ pub struct SimBuilder<A> {
     app: A,
     cfg: SimConfiguration,
     globals: Arc<Globals>,
+    world: Arc<World>,
 }
 
 impl<A> SimBuilder<A> {
@@ -98,6 +100,7 @@ impl<A> SimBuilder<A> {
             },
 
             globals: Arc::default(),
+            world: Arc::default(),
         }
     }
 
@@ -165,6 +168,7 @@ impl<A> SimBuilder<A> {
         Sim {
             error: Vec::new(),
             globals: self.globals,
+            world: self.world,
             inner: self.app,
             param: RunParameters {
                 state: State::Ready,
@@ -506,7 +510,8 @@ impl NodeBuilder {
             "cannot create node '{path}', node already exists"
         );
 
-        let node = Node::create();
+        let node = Node::new_in(path.clone(), &builder.world);
+
         if let Some(parent) = path.nonzero_parent() {
             assert!(
                 builder.xget(parent.as_ref()).is_some(),
@@ -514,24 +519,17 @@ impl NodeBuilder {
             );
         }
 
-        let mut props = Props::default();
-        let path_parts = path.as_str().split('.').collect::<Vec<_>>();
-        builder.globals.capture_for(&path_parts, &mut props);
-
-        drop(props); // This props API will no longer be used
-
-        node.set_path(path);
-        node.set_globals(&builder.globals);
         node.set_unwind_behaviour(builder.cfg.default_unwind_behavior);
 
+        node.world().add(node.clone());
         builder.globals.add_xnode(node.clone());
+
         NodeBuilder { node }
     }
 
     /// Attaches a handler
     pub fn attach<U: Object>(self, object: U) -> Self {
         self.node.add(object);
-        // ptr.register_as_handler(id.into());
         self
     }
 
@@ -539,7 +537,6 @@ impl NodeBuilder {
     #[allow(clippy::needless_pass_by_value, clippy::return_self_not_must_use)]
     pub fn attach_ptr<U>(self, object: &Ptr<U>) -> Self {
         self.node.merge(&object.node());
-        // ptr.register_as_handler(id.into());
         self
     }
 

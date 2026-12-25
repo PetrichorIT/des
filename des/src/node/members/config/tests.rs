@@ -19,7 +19,7 @@ members!(Ethernet as "Ethernet" {
 
 #[test]
 fn members() -> Result<(), ConfigError> {
-    let node = Node::create();
+    let node = Node::unnamed();
     let eth = node.add(Ethernet {
         mtu: Prop::construct_only(520),
     });

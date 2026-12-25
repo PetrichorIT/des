@@ -55,7 +55,7 @@ impl Node {
 
         let mut path = self.path();
         while let Some(parent) = path.parent()
-            && let Some(node) = self.globals().xget(&parent)
+            && let Some(node) = self.world().node(parent.as_ref())
         {
             if let Some(subs) = node.get_unique::<SignalSubscriptions>()
                 && subs.signals.borrow().contains(&signal.code)

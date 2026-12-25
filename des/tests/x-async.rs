@@ -8,7 +8,7 @@ use std::{
 };
 
 use des::{
-    Error, Sim,
+    Sim,
     message::Message,
     node::{Object, current},
     runtime::handlers::AsyncObjectHandler,
@@ -212,7 +212,7 @@ impl Object for MutipleTasksHandler {
         self.sender.set(txa).unwrap();
     }
 
-    fn at_sim_end(&self) -> Result<(), Error> {
+    fn at_sim_end(&self) {
         let l = self.handles.lock().len();
         for i in 0..l {
             assert!(
@@ -220,7 +220,6 @@ impl Object for MutipleTasksHandler {
                 "Failed to join {i}-th handle"
             );
         }
-        Ok(())
     }
 
     fn receive_from(&self, msg: Message) {
@@ -450,8 +449,12 @@ fn async_time_sleep_far_future() {
         "alice",
         AsyncObjectHandler::new(|_| async move {
             assert_eq!(SimTime::now(), 0.0);
+            println!("[pre] time::sleep_until(10).await");
             time::sleep_until(10.0.into()).await;
+            println!("[post] time::sleep_until(10).await");
             assert_eq!(SimTime::now(), 10.0);
+
+            println!("[pre] time::sleep_until(MAX)");
             let sleep = time::sleep(Duration::MAX);
             assert_eq!(sleep.deadline(), SimTime::MAX);
             assert!(!sleep.is_elapsed());

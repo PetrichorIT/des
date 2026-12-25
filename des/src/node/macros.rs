@@ -5,9 +5,11 @@
 /// ```
 /// # use des::{object, node::Me};
 /// # struct TypeName { name_of_self_ptr_field: Me<Self> }
-/// # trait TraitA {}
-/// # trait TraitB {}
-/// object!(TypeName { name_of_self_ptr_field }: TraitA, TraitB)
+/// # trait TraitA: Send + Sync + 'static {}
+/// # trait TraitB: Send + Sync + 'static {}
+/// # impl TraitA for TypeName {}
+/// # impl TraitB for TypeName {}
+/// object!(TypeName { name_of_self_ptr_field }: TraitA, TraitB);
 /// ```
 ///
 /// The self-ptr field will be populated with a valid ptr when the object is added

@@ -21,7 +21,7 @@ impl<T: ?Sized> Ptr<T> {
 
     /// A equality not based on the deref `T` but the identity
     /// of the object itself
-    pub fn ptr_eq(&self, other: &Self) -> bool {
+    pub fn ptr_eq<U: ?Sized>(&self, other: &Ptr<U>) -> bool {
         self.owner.uid == other.owner.uid
     }
 
@@ -50,6 +50,19 @@ impl<T: ?Sized> Ptr<T> {
     /// Some only if exactly one object is viewable as U.
     pub fn get_unique<Q: ?Sized + Send + Sync + 'static>(self: &Arc<Self>) -> Option<Ptr<Q>> {
         self.agg.get_unique::<Q>()
+    }
+
+    /// A pointer that does not keep the object or its node alive. Finding the
+    /// object's link scans the node's members, so it is O(objects in the node).
+    pub fn downgrade(&self) -> WeakPtr<T> {
+        let link = self
+            .agg
+            .link_of(self.owner)
+            .expect("a live Ptr's object is always in its node");
+        WeakPtr {
+            link,
+            obj: Arc::downgrade(&self.obj),
+        }
     }
 }
 

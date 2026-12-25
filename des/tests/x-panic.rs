@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use des::{
-    Error, ErrorKind, Failure, Sim,
+    ErrorKind, Failure, Sim,
     module::UnwindBehaviour,
     node::{Object, current},
     prelude::Message,
@@ -50,7 +50,7 @@ fn catch_panic_at_sim_start() {
 
 struct PanicAtSimEnd;
 impl Object for PanicAtSimEnd {
-    fn at_sim_end(&self) -> Result<(), Error> {
+    fn at_sim_end(&self) {
         panic!("Oh no");
     }
 }
@@ -114,7 +114,7 @@ fn unwind_sim_panic_at_sim_start() {
 
 struct SimPanicAtSimEnd;
 impl Object for SimPanicAtSimEnd {
-    fn at_sim_end(&self) -> Result<(), Error> {
+    fn at_sim_end(&self) {
         current().set_unwind_behaviour(UnwindBehaviour {
             on_panic_abort: true,
             ..Default::default()

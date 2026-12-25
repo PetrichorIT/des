@@ -25,9 +25,8 @@ fn dispatch_custom_fn_in_related_handler() {
 struct CalledHandler(Cell<bool>);
 unsafe impl Sync for CalledHandler {}
 impl Object for CalledHandler {
-    fn at_sim_end(&self) -> Result<(), des::Error> {
+    fn at_sim_end(&self) {
         assert!(self.0.get(), "failed to set CalledHandler");
-        Ok(())
     }
 }
 

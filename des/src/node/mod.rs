@@ -36,25 +36,19 @@
 
 use std::{
     any::{Any, TypeId, type_name},
-    cell::LazyCell,
     collections::HashMap,
     fmt::{self, Debug},
     marker::PhantomData,
     sync::{
         Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU8, AtomicU64, Ordering},
     },
 };
 
 use des_sync_utils::RwLock;
-use tokio::{
-    runtime::{Builder, RngSeed, Runtime},
-    task::{JoinHandle, LocalSet},
-};
 
 use crate::{
-    Error, ObjectPath, message::Message, module::UnwindBehaviour, random, runtime::Globals,
-    time::Driver,
+    ObjectPath, message::Message, module::UnwindBehaviour, node::proc::Exec, world::World,
 };
 
 mod api;
@@ -170,6 +164,7 @@ impl<T> Me<T> {
     /// # Panics
     ///
     /// This function panics if the self-ptr is uninitalized
+    #[track_caller]
     pub fn node(&self) -> Arc<Node> {
         // Upgrade under the lock: a merge cannot free the old home before it
         // has taken this lock to rewrite it.
@@ -291,13 +286,7 @@ pub trait Object: Send + Sync + 'static {
 
     /// A callback function that is invoked should the simulation finish.
     /// All events emitted by this function will NOT be processed.
-    ///
-    /// # Errors
-    ///
-    /// May return an error if the module deems the simulation has failed.
-    fn at_sim_end(&self) -> Result<(), Error> {
-        Ok(())
-    }
+    fn at_sim_end(&self) {}
 
     #[doc(hidden)]
     fn type_name() -> &'static str
@@ -333,8 +322,9 @@ struct View {
 
 struct Member {
     // Arc, not Box: raw pointers into it must survive moves of this handle.
-    _object: Arc<dyn Send + Sync>,
+    object: Arc<dyn Object>,
     link: Arc<BackLink>,
+    state: AtomicU8,
 }
 
 impl Debug for Member {
@@ -346,78 +336,58 @@ impl Debug for Member {
 #[derive(Debug, Default)]
 struct Table {
     // Aggregation Management
-    members: Vec<Member>,
+    members: Vec<Arc<Member>>,
     views: HashMap<TypeId, Vec<View>>,
-
     // Other Variables
-    globals: Weak<Globals>,
     path: ObjectPath,
     unwind_behaviour: UnwindBehaviour,
-    // Proc
-    proc: Proc,
-}
-
-#[derive(Debug)]
-struct Proc {
-    activation: Option<ObjUID>,
-    tasks: HashMap<u64, Arc<LocalSet>>,
-
-    rt: LazyCell<Arc<Runtime>>,
-    driver: Option<Driver>,
-    joining: Vec<JoinHandle<()>>,
 }
 
 /// The Node
 #[derive(Debug, Default)]
 pub struct Node {
     table: RwLock<Table>,
+    world: Weak<World>,
+    exec: Exec,
     /// Set once, when merged away. Points one way only, so no cycle. Once set,
     /// table will not contain any more data. However not modelled as an enum for
     /// lookup speed
     forward: OnceLock<Arc<Node>>,
 }
 
+const STATE_CREATED: u8 = 0;
+const STATE_STARTED: u8 = 1;
+const STATE_ENDED: u8 = 2;
+
 impl Node {
     /// Creates a new node
-    pub fn create() -> Arc<Self> {
+    pub fn unnamed() -> Arc<Self> {
+        Self::new(ObjectPath::default())
+    }
+
+    /// new
+    pub fn new(path: ObjectPath) -> Arc<Self> {
+        Self::new_in(path, &World::get())
+    }
+
+    /// Creates a new node in the provided world
+    pub fn new_in(path: ObjectPath, world: &Arc<World>) -> Arc<Self> {
         Arc::new(Self {
             table: RwLock::new(Table {
+                path,
                 ..Default::default()
             }),
+            world: Arc::downgrade(world),
+            exec: Exec::default(),
             forward: Default::default(),
         })
     }
-}
 
-const PANIC_TOKIO_RUNTIME_FAILED: &str = "failed to build tokio runtime at startup";
-
-impl Default for Proc {
-    fn default() -> Self {
-        Self {
-            activation: None,
-            tasks: HashMap::default(),
-            rt: LazyCell::new(|| {
-                #[allow(unused_mut)]
-                let mut builder = Builder::new_current_thread();
-                #[cfg(feature = "unstable-tokio-enable-time")]
-                builder.enable_time();
-
-                Arc::new(
-                    builder
-                        .rng_seed(RngSeed::from_bytes(&random::<u64>().to_le_bytes()))
-                        .build()
-                        .expect(PANIC_TOKIO_RUNTIME_FAILED),
-                )
-            }),
-            driver: Some(Driver::new()),
-            joining: Vec::new(),
-        }
+    /// A handle to the global scope of this simulation.
+    pub fn world(&self) -> Arc<World> {
+        self.world.upgrade().expect("world dropped")
     }
 }
-
-// TODO: remove or argue
-unsafe impl Send for Proc {}
-unsafe impl Sync for Proc {}
 
 impl Node {
     /// The surviving aggregate at the end of the forwarding chain.
@@ -440,6 +410,15 @@ impl Node {
                 return f(&cur, &t);
             }
         }
+    }
+
+    fn link_of(self: &Arc<Self>, owner: ObjUID) -> Option<Arc<BackLink>> {
+        self.read(|_, t| {
+            t.members
+                .iter()
+                .find(|m| m.link.uid.get() == Some(&owner))
+                .map(|m| m.link.clone())
+        })
     }
 
     /// Adds a new object to the node
@@ -491,10 +470,11 @@ impl Node {
             // TODO
             let _type_name = C::type_name();
 
-            t.members.push(Member {
-                _object: r.obj,
+            t.members.push(Arc::new(Member {
+                object: r.obj,
                 link,
-            });
+                state: AtomicU8::new(STATE_CREATED),
+            }));
 
             // (2.4) Create Ptr
             return Ptr {
@@ -513,6 +493,18 @@ impl Node {
 
         if Arc::ptr_eq(&win, &lose) {
             return;
+        }
+
+        // Decide before touching anything. State only changes inside merge,
+        // which MERGE serializes, so this cannot go stale.
+        {
+            let (ws, ls) = (win.table.read(), lose.table.read());
+            if !ws.path.as_str().is_empty() && !ls.path.as_str().is_empty() {
+                panic!("cannot merge, both runtimes are named");
+            }
+        }
+        if lose.exec.is_live() {
+            panic!("cannot merge, loser has runtime")
         }
 
         let mut w = win.table.write();
@@ -579,10 +571,9 @@ impl Node {
     /// Some only if exactly one object is viewable as U.
     pub fn get_active<Q: ?Sized + Send + Sync + 'static>(self: &Arc<Self>) -> Option<Ptr<Q>> {
         self.read(|agg, t| {
-            let view =
-                t.views.get(&TypeId::of::<Q>())?.iter().find(|v| {
-                    Some(v.owner.uid) == agg.table.read().proc.activation.map(|v| v.uid)
-                })?;
+            let view = t.views.get(&TypeId::of::<Q>())?.iter().find(|v| {
+                Some(v.owner.uid) == agg.exec.activation.lock().unwrap().map(|v| v.uid)
+            })?;
             agg.ptr(view)
         })
     }

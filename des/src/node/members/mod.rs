@@ -90,8 +90,8 @@ impl TypeMeta {
     }
 
     /// The full declared name, or its last `::` segment.
-    pub fn matches(&self, pattern: &str) -> bool {
-        self.name == pattern || short_type_name(self.name) == pattern
+    pub fn matches(&self, ty_basename: &str) -> bool {
+        self.name == ty_basename || short_type_name(self.name) == ty_basename
     }
 }
 
@@ -338,21 +338,27 @@ impl Node {
     /// The objects of `node` whose declared type name matches `pattern` and that pass `keep`.
     pub fn select(
         self: &Arc<Node>,
-        pattern: &str,
+        ty_selector: &str,
         filter: impl Fn(&dyn Members) -> bool,
     ) -> Result<Vec<Ptr<dyn Members>>, SelectError> {
+        let selector = TypeSelector::from(ty_selector);
+
         let found: Vec<_> = self
             .get_all::<dyn Members>()
             .into_iter()
-            .filter(|p| filter(&**p) && p.type_info().matches(pattern))
+            .filter(|p| p.type_info().matches(selector.basename))
+            .enumerate()
+            .filter(|(_, p)| filter(&**p))
             .collect();
+
         if found.is_empty() {
             return Err(SelectError::NoMatch);
         }
 
+        // Only objects of one type should be selected.
         let mut types: Vec<(TypeId, &'static str)> = found
             .iter()
-            .map(|p| (p.type_info().type_id, p.uid().type_name()))
+            .map(|p| (p.1.type_info().type_id, p.1.uid().type_name()))
             .collect();
         types.sort_unstable_by_key(|t| t.1);
         types.dedup_by_key(|t| t.0);
@@ -362,7 +368,56 @@ impl Node {
                 types.into_iter().map(|t| t.1).collect(),
             ));
         }
+
+        // Assume the list is index-sorted
+        // TODO: check that assumption with debug_assertion
+        let found = match selector.subselector {
+            TypeSubSelector::All => found.into_iter().map(|(_, p)| p).collect(),
+            TypeSubSelector::Index(i)
+                if let Some((_, ith)) = found.into_iter().find(|&(j, _)| j == i) =>
+            {
+                vec![ith]
+            }
+            TypeSubSelector::Index(_) => return Err(SelectError::NoMatch),
+        };
+
         Ok(found)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TypeSelector<'a> {
+    basename: &'a str,
+    subselector: TypeSubSelector,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypeSubSelector {
+    All,
+    Index(usize),
+}
+
+impl<'a> From<&'a str> for TypeSelector<'a> {
+    fn from(value: &'a str) -> Self {
+        if let Some((basename, inner)) = value.strip_suffix(']').and_then(|s| s.rsplit_once('[')) {
+            if inner == "*" {
+                return TypeSelector {
+                    basename,
+                    subselector: TypeSubSelector::All,
+                };
+            }
+            if let Ok(index) = inner.parse() {
+                return TypeSelector {
+                    basename,
+                    subselector: TypeSubSelector::Index(index),
+                };
+            }
+        }
+
+        TypeSelector {
+            basename: value,
+            subselector: TypeSubSelector::All,
+        }
     }
 }
 

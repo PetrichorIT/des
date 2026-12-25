@@ -4,6 +4,7 @@ use crate::{
     channel::SendError,
     message::{Message, MessageBody},
     node::{Me, Node, Object, Ptr, current},
+    object,
     time::SimTime,
 };
 use std::{cell::RefCell, collections::VecDeque, fmt::Debug, sync::Arc, time::Duration};
@@ -166,8 +167,8 @@ impl PointToPointDevice {
         remote_handler: Ptr<dyn Object>,
         metrics: PointToPointChannelMetrics,
     ) -> (Ptr<Self>, Ptr<Self>) {
-        let l = Node::create();
-        let r = Node::create();
+        let l = Node::unnamed();
+        let r = Node::unnamed();
 
         let lhs = l.add(PointToPointDevice::create_gate("gate/local".to_owned()));
         let rhs = r.add(PointToPointDevice::create_gate("gate/local".to_owned()));
@@ -352,7 +353,7 @@ unsafe impl Sync for PointToPointDevice {}
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::{Sim, node::current};
+    use crate::{Sim, node::current, object};
 
     use super::*;
     use serial_test::serial;
