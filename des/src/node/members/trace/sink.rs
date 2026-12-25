@@ -1,7 +1,7 @@
 use std::{
     fmt,
     sync::{
-        Arc, Mutex, MutexGuard, Weak,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
@@ -27,7 +27,7 @@ impl<S> Default for Listeners<S> {
 
 impl<S> Listeners<S> {
     fn lock(&self) -> MutexGuard<'_, Vec<(u64, S)>> {
-        self.list.lock().unwrap_or_else(|e| e.into_inner())
+        self.list.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -113,11 +113,12 @@ impl Connection {
     }
 
     /// Whether the sink is still connected to a live source.
+    #[must_use]
     pub fn is_connected(&self) -> bool {
         self.src
             .as_ref()
-            .and_then(|w| w.upgrade())
-            .map_or(false, |s| s.contains(self.id))
+            .and_then(Weak::upgrade)
+            .is_some_and(|s| s.contains(self.id))
     }
 }
 
@@ -146,17 +147,19 @@ impl fmt::Debug for Connection {
 pub struct Connections(pub Vec<Connection>);
 
 impl Connections {
-    ///
+    /// Len
+    #[must_use]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    ///
+    /// Is Empty
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    ///
+    /// Forgets
     pub fn forget(self) {
         for c in self.0 {
             c.forget();

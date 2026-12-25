@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use serde_norway::Mapping;
 use serde_norway::Value;
@@ -37,6 +38,10 @@ mod tests;
 impl Node {
     /// Add an object to a node with the overrides applied: checks the declared defaults,
     /// applies `defaults`, and only then adds. On error the object is not added.
+    ///
+    /// # Errors
+    ///
+    /// TODO: find out what to do with this API
     pub fn add_configured<C: Object + Members>(
         self: &Arc<Node>,
         obj: C,
@@ -66,6 +71,10 @@ impl Node {
     /// Set a property on every configurable object of a type. Every target is
     /// checked before any is set (best effort under concurrency: a freeze between the
     /// two steps can leave a partial result). Returns how many objects were set.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the type selectors or the property setting fails.
     pub fn config_set(
         self: &Arc<Node>,
         ty_selector: &str,
@@ -85,6 +94,11 @@ impl Node {
     /// Apply a document shaped `{ TypeName: { PropName: value } }`. The whole
     /// document is validated before anything is set. Returns the number of
     /// (object, property) assignments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the `doc` is not of the expected shape, or
+    /// the per-prop assigments fail.
     pub fn config_apply(self: &Arc<Node>, doc: &Value) -> Result<usize, ConfigError> {
         let bad = |why: &str| ConfigError::BadDocument(why.into());
         let types = yaml::map_entries(doc)
@@ -169,11 +183,19 @@ impl Node {
 /// using `str::eq`.
 pub trait Configurable: Members {
     /// Retrieves the value of a member as a YAML value.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the property is not known.
     fn get(&self, name: &str) -> Result<Value, ConfigError> {
         with_field(self, name, |f| f.field_get_value())
     }
 
     /// Set the value of a member using a YAML value.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the field cannot be assigned.
     fn set(&self, name: &str, value: &Value) -> Result<(), ConfigError> {
         let boxed = Box::new(value.clone());
         with_field(self, name, |f| f.field_assign_value(boxed))?
@@ -181,12 +203,20 @@ pub trait Configurable: Members {
     }
 
     /// Would `set` succeed? Exact for `Prop` members; for an accessor, as good as its `check` hook.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the field cannot be assigned.
     fn check(&self, name: &str, value: &Value) -> Result<(), ConfigError> {
         with_field(self, name, |f| f.field_check_value(value))?
             .map_err(|e| ConfigError::from_prop_error(name, e))
     }
 
     /// Set from text: YAML first, the raw string as a fallback.
+    ///
+    /// # Errors
+    ///
+    /// To be DEP TODO
     fn set_text(&self, name: &str, text: &str) -> Result<(), ConfigError> {
         let mut last = None;
         for c in text_candidates(text) {
@@ -209,7 +239,7 @@ pub trait Configurable: Members {
         for i in self.type_info().indices() {
             self.with_member(i, |mem| {
                 if let Some(f) = mem.field() {
-                    f.field_freeze()
+                    f.field_freeze();
                 }
             });
         }
@@ -275,37 +305,37 @@ enum Override {
 impl Defaults {
     fn put(mut self, ty: &str, prop: &str, o: Override) -> Self {
         let used = self.used.get_mut().unwrap_or_else(|e| e.into_inner());
-        match self
+        if let Some(i) = self
             .overrides
             .iter_mut()
             .position(|(t, p, _)| t == ty && p == prop)
         {
-            Some(i) => {
-                self.overrides[i].2 = o;
-                used[i] = false;
-            }
-            None => {
-                self.overrides.push((ty.into(), prop.into(), o));
-                used.push(false);
-            }
+            self.overrides[i].2 = o;
+            used[i] = false;
+        } else {
+            self.overrides.push((ty.into(), prop.into(), o));
+            used.push(false);
         }
+
         self
     }
 
     /// Sets a value in the defaults.
+    #[must_use]
     pub fn set_value(self, type_name: &str, prop: &str, value: Value) -> Self {
         self.put(type_name, prop, Override::Value(value))
     }
 
-    ///
+    /// DEP
     #[deprecated]
+    #[must_use]
     pub fn set_text(self, type_name: &str, prop: &str, text: &str) -> Self {
         self.put(type_name, prop, Override::Text(text.into()))
     }
 
     /// The overrides that no object has matched so far, as `(type, member)`, in the order given.
     fn unused(&self) -> Vec<(String, String)> {
-        let used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        let used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
         self.overrides
             .iter()
             .zip(used.iter())
@@ -317,6 +347,10 @@ impl Defaults {
     /// Call after setup: an override that matched no object is an error. This is how a
     /// misspelled type name is found, since there is no list of types to check against.
     /// It cannot tell a typo from a type that this simulation simply does not contain.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there are unused overrides, as this is likely to be a config error.
     pub fn finish(&self) -> Result<(), ConfigError> {
         let overrides = self.unused();
         if overrides.is_empty() {
@@ -328,6 +362,10 @@ impl Defaults {
 
     /// Apply every override that names this object's type. Returns how many were applied.
     /// A member name that the type does not have is an error, not a silent no-op.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the property configuration fails.
     pub fn apply_to<M: Members + ?Sized>(&self, obj: &M) -> Result<usize, ConfigError> {
         let meta = obj.type_info();
         let mut applied = 0;
@@ -336,7 +374,7 @@ impl Defaults {
                 continue;
             }
 
-            self.used.lock().unwrap_or_else(|e| e.into_inner())[i] = true; // matched, whether or not it then succeeds
+            self.used.lock().unwrap_or_else(PoisonError::into_inner)[i] = true; // matched, whether or not it then succeeds
             match o {
                 Override::Value(v) => obj.set(prop, v)?,
                 Override::Text(t) => obj.set_text(prop, t)?,
@@ -353,13 +391,19 @@ impl Defaults {
 ///
 /// Use this function to ensure the `Defaults` are applied to a untouched object
 /// not an already preconfigured one.
+///
+/// # Errors
+///
+/// Fails if the defaults mismatch.
+///
 pub fn check_defaults<M: Members + ?Sized>(obj: &M) -> Result<(), ConfigError> {
     for i in 0..obj.type_info().members.len() {
         let meta = &obj.type_info().members[i];
         let Some(declared) = meta.default.map(|d| d()) else {
             continue;
         };
-        let Some(actual) = obj.with_member(i, |m| m.field().map(|f| f.field_get_value())) else {
+        let Some(actual) = obj.with_member(i, |m| m.field().map(ValueField::field_get_value))
+        else {
             continue;
         };
         if actual != declared {
@@ -387,14 +431,19 @@ fn each_settable(p: &Ptr<dyn Members>, mut f: impl FnMut(&MemberMeta, &dyn Value
         let meta = &p.type_info().members[i];
         p.with_member(i, |m| {
             if let Some(field) = m.field() {
-                f(meta, field)
+                f(meta, field);
             }
         });
     }
 }
 
 /// Like `set_on_type`, from text (YAML first, raw string as a fallback).
+///
+/// # Errors
+///
+/// See config error
 #[deprecated]
+#[allow(clippy::missing_panics_doc)]
 pub fn set_text_on_type(
     node: &Arc<Node>,
     ty: &str,
@@ -423,32 +472,36 @@ pub fn set_text_on_type(
     Err(last.expect("the raw string is always tried"))
 }
 
-/// Apply a document shaped `{ TypeName: { PropName: value } }`. The whole
-/// document is validated before anything is set. Returns the number of
-/// (object, property) assignments.
-pub fn apply(node: &Arc<Node>, doc: &Value) -> Result<usize, ConfigError> {
-    let bad = |why: &str| ConfigError::BadDocument(why.into());
-    let types = yaml::map_entries(doc)
-        .ok_or_else(|| bad("expected a mapping of type name to properties"))?;
-    let mut plan: Vec<(Ptr<dyn Members>, String, &Value)> = Vec::new();
-    for (ty, props) in types {
-        let props = yaml::map_entries(props).ok_or_else(|| {
-            ConfigError::BadDocument(format!(
-                "{ty}: expected a mapping of property name to value"
-            ))
-        })?;
-        for (name, value) in props {
-            for t in node.configurable_targets(&ty)? {
-                t.check(&name, value)?;
-                plan.push((t, name.clone(), value));
-            }
-        }
-    }
-    for (t, name, value) in &plan {
-        t.set(name, value)?;
-    }
-    Ok(plan.len())
-}
+// /// Apply a document shaped `{ TypeName: { PropName: value } }`. The whole
+// /// document is validated before anything is set. Returns the number of
+// /// (object, property) assignments.
+// ///
+// /// # Errors
+// ///
+// /// See
+// pub fn apply(node: &Arc<Node>, doc: &Value) -> Result<usize, ConfigError> {
+//     let bad = |why: &str| ConfigError::BadDocument(why.into());
+//     let types = yaml::map_entries(doc)
+//         .ok_or_else(|| bad("expected a mapping of type name to properties"))?;
+//     let mut plan: Vec<(Ptr<dyn Members>, String, &Value)> = Vec::new();
+//     for (ty, props) in types {
+//         let props = yaml::map_entries(props).ok_or_else(|| {
+//             ConfigError::BadDocument(format!(
+//                 "{ty}: expected a mapping of property name to value"
+//             ))
+//         })?;
+//         for (name, value) in props {
+//             for t in node.configurable_targets(&ty)? {
+//                 t.check(&name, value)?;
+//                 plan.push((t, name.clone(), value));
+//             }
+//         }
+//     }
+//     for (t, name, value) in &plan {
+//         t.set(name, value)?;
+//     }
+//     Ok(plan.len())
+// }
 
 // /// `{ "Type#id": { PropName: value } }` for the selected kinds. This is what
 // /// "statistics should be serializable so they can be saved" is for.

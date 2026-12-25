@@ -47,6 +47,7 @@ impl<A: 'static> Default for Trace<A> {
 
 impl<A: 'static> Trace<A> {
     /// Typed sinks only.
+    #[must_use]
     pub fn new() -> Self {
         Trace {
             sinks: Arc::new(Listeners::default()),
@@ -64,6 +65,7 @@ impl<A: 'static> Trace<A> {
 
     /// Deliver `a` to every sink, in connection order, in the calling thread.
     /// No lock is held while sinks run, so a sink may connect, disconnect or fire again.
+    #[allow(clippy::missing_panics_doc)]
     pub fn fire(&self, a: &A) {
         if self.sinks.is_empty() {
             return;
@@ -76,7 +78,7 @@ impl<A: 'static> Trace<A> {
                     let conv = self
                         .to_value
                         .expect("value sinks are only connected when a converter exists");
-                    f(val.get_or_insert_with(|| conv(a)))
+                    f(val.get_or_insert_with(|| conv(a)));
                 }
             }
         }
@@ -88,6 +90,10 @@ impl<A: 'static> Trace<A> {
     }
 
     /// A generic sink; refused if this source has no `Value` form.
+    ///
+    /// # Errors
+    ///
+    /// This function returns an error if no `to_value` converted was provided.
     pub fn connect_value(
         &self,
         f: impl Fn(&Value) + Send + Sync + 'static,
@@ -102,6 +108,7 @@ impl<A: 'static> Trace<A> {
     }
 
     /// The number of connected sinks
+    #[must_use]
     pub fn sink_count(&self) -> usize {
         self.sinks.len()
     }
@@ -144,7 +151,7 @@ impl<A: 'static> Source for Trace<A> {
     }
 
     fn clear_sinks(&self) {
-        self.sinks.clear()
+        self.sinks.clear();
     }
 }
 
@@ -204,9 +211,13 @@ impl<T: PropType + Clone> Traced<T> {
 
     /// See [`Prop::freeze`].
     pub fn freeze(&self) {
-        self.prop.freeze()
+        self.prop.freeze();
     }
 
+    /// See [`Prop::check`].
+    ///
+    /// # Errors
+    ///
     /// See [`Prop::check`].
     pub fn check(&self, v: &Value) -> Result<(), PropError> {
         self.prop.check(v)
@@ -215,6 +226,9 @@ impl<T: PropType + Clone> Traced<T> {
     /// Sets the value of the `Prop`. See [`Prop::set`] for more information.
     ///
     /// Observers see `(old, new)` after the lock is released, on every successful set.
+    /// # Errors
+    ///
+    /// See [`Prop::set`].
     pub fn set(&self, v: T) -> Result<(), PropError> {
         let new = (self.trace.sink_count() > 0).then(|| v.clone()); // one clone, only when observed
         let old = self.prop.replace(v)?; // old taken in the same critical section
@@ -227,6 +241,9 @@ impl<T: PropType + Clone> Traced<T> {
     /// Updates the value in-place. See [`Prop::update`] for more information,
     ///
     /// Observers see old and new (two clones, only when observed). Honours freezing.
+    /// # Errors
+    ///
+    /// See [`Prop::update`].
     pub fn update<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, PropError> {
         if self.trace.sink_count() == 0 {
             return self.prop.update(f);
@@ -241,6 +258,10 @@ impl<T: PropType + Clone> Traced<T> {
     }
 
     /// See [`Prop::assign`]. Includes the tracing functionality of [`Traced::set`].
+    ///
+    /// # Errors
+    ///
+    /// See [`Prop::assign`].
     pub fn assign(&self, v: Box<dyn PropType>) -> Result<(), PropError> {
         let t = self.prop.convert_checked(v)?;
         self.set(t)
@@ -260,13 +281,14 @@ impl<T: PropType + Clone> Traced<T> {
     /// with the old and new value as arguments.
     ///
     /// Values will be provided as YAML encoded value
+    #[allow(clippy::missing_panics_doc)]
     pub fn observe_value(&self, f: impl Fn(&Value, &Value) + Send + Sync + 'static) -> Connection {
         self.trace
             .connect_value(move |v| match yaml::as_pair(v) {
                 Some((o, n)) => f(o, n),
                 None => debug_assert!(false, "a Traced converter always yields a pair"),
             })
-            .expect("a Traced trace is built with a converter")
+            .expect("a Traced trace is built with a converter, illegal state")
     }
 }
 
@@ -293,7 +315,7 @@ impl<T: PropType + Clone> ValueField for Traced<T> {
         self.check(v)
     }
     fn field_freeze(&self) {
-        self.freeze()
+        self.freeze();
     }
 }
 
@@ -316,7 +338,7 @@ impl<T: PropType + Clone> Source for Traced<T> {
         self.trace.sink_count()
     }
     fn clear_sinks(&self) {
-        self.trace.clear_sinks()
+        self.trace.clear_sinks();
     }
 }
 
@@ -333,6 +355,10 @@ impl<T: PropType + Clone> Member for Traced<T> {
 pub trait Traceable: Members {
     /// Run `f` on the source `name`. A field member is the field itself; an accessor
     /// member exists only for the duration of the call (so is its declared `source`).
+    ///
+    /// # Errors
+    ///
+    /// TODO: clean up tracing API
     fn with_source<R>(
         &self,
         name: &str,
@@ -352,6 +378,10 @@ pub trait Traceable: Members {
     }
 
     /// A generic sink. For a value source it gets `(Some(old), new)`, for an event `(None, payload)`.
+    ///
+    /// # Errors
+    ///
+    /// May fail if the provide sink is refused by the source.
     fn connect_value(&self, name: &str, sink: ValueSink) -> Result<Connection, TraceError> {
         self.with_source(name, |s| s.attach_value_sink(sink))?
             .map_err(|NoValueForm| TraceError::NoValueForm {
@@ -360,6 +390,10 @@ pub trait Traceable: Members {
     }
 
     /// Connect a typed sink built with [`prop_sink`] or [`event_sink`].
+    ///
+    /// # Errors
+    ///
+    /// May fail if the provided sink is of the wrong type
     fn connect_typed(
         &self,
         name: &str,
@@ -380,7 +414,7 @@ pub trait Traceable: Members {
         for i in 0..self.type_info().members.len() {
             self.with_member(i, |m| {
                 if let Some(s) = m.source() {
-                    s.clear_sinks()
+                    s.clear_sinks();
                 }
             });
         }
@@ -402,11 +436,14 @@ pub fn value_sink<F: Fn(Option<&Value>, &Value) + Send + Sync + 'static>(f: F) -
 }
 
 /// A typed sink for a *value* source of type `T`, boxed for [`Traceable::connect_typed`].
+#[allow(clippy::type_complexity)]
 pub fn prop_sink<T: 'static, F: Fn(&T, &T) + Send + Sync + 'static>(f: F) -> Box<dyn Any + Send> {
     let f: Arc<dyn Fn(&T, &T) + Send + Sync> = Arc::new(f);
     Box::new(f)
 }
+
 /// A typed sink for an *event* source of payload `A`, boxed for [`Traceable::connect_typed`].
+#[allow(clippy::type_complexity)]
 pub fn event_sink<A: 'static, F: Fn(&A) + Send + Sync + 'static>(f: F) -> Box<dyn Any + Send> {
     let f: Arc<dyn Fn(&A) + Send + Sync> = Arc::new(f);
     Box::new(f)
@@ -560,6 +597,10 @@ fn context_of(t: &Ptr<dyn Members>, name: &str) -> Result<Context, TraceError> {
 /// Connect a generic sink to a source on every traceable object of a type. The sink
 /// learns who fired through its [`Context`]. All or nothing: if any object refuses,
 /// the connections already made are dropped, which disconnects them.
+///
+/// # Errors
+///
+/// This function may fail. Review `TraceError` for more information.
 pub fn connect_on_type(
     node: &Arc<Node>,
     ty: &str,
@@ -578,6 +619,10 @@ pub fn connect_on_type(
 }
 
 /// Like `connect_on_type`, with a typed sink on value sources of type `T`.
+///
+/// # Errors
+///
+/// This function may fail. Review `TraceError` for more information.
 pub fn connect_prop_on_type<T: PropType + Clone>(
     node: &Arc<Node>,
     ty: &str,
@@ -596,6 +641,10 @@ pub fn connect_prop_on_type<T: PropType + Clone>(
 }
 
 /// Like `connect_on_type`, with a typed sink on event sources of payload `A`.
+///
+/// # Errors
+///
+/// This function may fail. Review `TraceError` for more information.
 pub fn connect_event_on_type<A: 'static>(
     node: &Arc<Node>,
     ty: &str,

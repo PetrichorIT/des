@@ -683,7 +683,7 @@ impl<A: SimLifecycle> Sim<A> {
         let msg = msg.into();
         self.add_event(
             NetEvents::HandlerActivationEvent(HandlerActivationEvent {
-                handler: handler.uid(),
+                handler: handler.cast_object().downgrade(),
                 node: handler.node(),
                 activation_fn: Box::new(move || handler.receive_from(msg)),
             }),

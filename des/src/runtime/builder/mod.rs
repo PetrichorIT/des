@@ -504,6 +504,7 @@ pub struct NodeBuilder {
 
 impl NodeBuilder {
     #[track_caller]
+    #[allow(clippy::needless_pass_by_value)]
     pub(crate) fn new<A>(path: ObjectPath, builder: &SimBuilder<A>) -> Self {
         assert!(
             builder.xget(path.as_ref()).is_none(),
@@ -528,6 +529,7 @@ impl NodeBuilder {
     }
 
     /// Attaches a handler
+    #[must_use]
     pub fn attach<U: Object>(self, object: U) -> Self {
         self.node.add(object);
         self
@@ -535,6 +537,7 @@ impl NodeBuilder {
 
     /// Attaches a handler
     #[allow(clippy::needless_pass_by_value, clippy::return_self_not_must_use)]
+    #[must_use]
     pub fn attach_ptr<U>(self, object: &Ptr<U>) -> Self {
         self.node.merge(&object.node());
         self

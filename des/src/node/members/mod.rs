@@ -51,34 +51,38 @@ pub struct TypeMeta {
 
 impl TypeMeta {
     /// Indicates wether a member under that name exists.
+    #[must_use]
     pub fn has(&self, member: &str) -> bool {
         self.members.iter().any(|m| m.name == member)
     }
 
     /// The names of all known members.
+    #[must_use]
     pub fn member_names(&self) -> Vec<&'static str> {
         self.members.iter().map(|m| m.name).collect()
     }
 
     /// The indicies of the members
+    #[must_use]
     pub fn indices(&self) -> Range<usize> {
         0..self.members.len()
     }
 
     /// Returns the index of the member for the given name
+    #[must_use]
     pub fn index_of(&self, member: &str) -> Option<usize> {
         self.members.iter().position(|v| v.name == member)
     }
 
     /// `Type.Member: help [default v]`, per member. Needs no instance.
+    #[must_use]
     pub fn describe(&self) -> Vec<String> {
         self.members
             .iter()
             .map(|m| {
                 let dflt = m
                     .default
-                    .map(|d| format!(" [default {}]", yaml::to_string(&d())))
-                    .unwrap_or_default();
+                    .map_or_default(|d| format!(" [default {}]", yaml::to_string(&d())));
                 let help = if m.help.is_empty() {
                     String::new()
                 } else {
@@ -90,6 +94,7 @@ impl TypeMeta {
     }
 
     /// The full declared name, or its last `::` segment.
+    #[must_use]
     pub fn matches(&self, ty_basename: &str) -> bool {
         self.name == ty_basename || short_type_name(self.name) == ty_basename
     }
@@ -139,9 +144,17 @@ pub trait ValueField: Send + Sync {
     fn field_get_value(&self) -> Value;
     /// Assigns the field value. Provide any value that can be `PropType::transform` into
     /// the underlying field type.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the value cannot be assigned.
     fn field_assign_value(&self, v: Box<dyn PropType>) -> Result<(), PropError>;
     /// Checks whether a YAML value can be assigned to a field. Used to validate
     /// the config API.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the value cannot be assigned.
     fn field_check_value(&self, v: &Value) -> Result<(), PropError>;
     /// Freezes a field, so that the value can no longer be changed. Usually
     /// done in sim-start, for no-mutable config variables.
@@ -181,7 +194,7 @@ impl<T: PropType + Clone> ValueField for Prop<T> {
         self.check(v)
     }
     fn field_freeze(&self) {
-        self.freeze()
+        self.freeze();
     }
 }
 
@@ -190,10 +203,18 @@ pub trait Source: Send + Sync {
     /// Type information regarding the underlying field.
     fn source_info(&self) -> SourceInfo;
     /// Attaches a tracing sink that consumes YAML values.
+    ///
+    /// # Errors
+    ///
+    /// If the attach fails, returns an error.
     fn attach_value_sink(&self, sink: ValueSink) -> Result<Connection, NoValueForm>;
     /// Attaches a tracing sink that consume the underlying type `T` directly. The
     /// sink must be provided in an type-erased state `Box::new(my_sink_for_type_t)`
     /// to maintain dyn-compatibility.
+    ///
+    /// # Errors
+    ///
+    /// If the attach fails, returns the sink.
     fn attach_typed_sink(
         &self,
         sink: Box<dyn Any + Send>,
@@ -235,7 +256,7 @@ pub enum SourceKind {
 /// `Prop` guarantees apply: the setter does its own validation and freezing, and
 /// nothing is traced unless the entry names a `source` that the setter fires.
 #[derive(Debug)]
-#[allow(missing_docs)]
+#[allow(missing_docs, clippy::type_complexity)]
 pub struct Bound<'a, C> {
     pub obj: &'a C,
     pub get: fn(&C) -> Value,
@@ -271,7 +292,7 @@ impl<C: Send + Sync> ValueField for Bound<'_, C> {
         let set = self.set.ok_or(PropError::ReadOnly)?;
         let val = match (&*v as &dyn Any).downcast_ref::<Value>() {
             Some(x) => x.clone(),
-            None => (&*v).as_value(),
+            None => (*v).as_value(),
         };
         set(self.obj, &val)
     }
@@ -297,7 +318,7 @@ pub trait MembersExt: Members {
         let mut f = Some(f);
         let mut out = None;
         self.visit(i, &mut |m| {
-            out = Some((f.take().expect("visit calls its callback once"))(m))
+            out = Some((f.take().expect("visit calls its callback once"))(m));
         });
         out.expect("visit must call its callback")
     }
@@ -336,6 +357,11 @@ impl<T: Members + ?Sized> MembersExt for T {}
 
 impl Node {
     /// The objects of `node` whose declared type name matches `pattern` and that pass `keep`.
+    ///
+    /// # Errors
+    ///
+    /// This function may fail if no object matches the type selector or
+    /// the type selector is ambigous.
     pub fn select(
         self: &Arc<Node>,
         ty_selector: &str,
@@ -421,10 +447,10 @@ impl<'a> From<&'a str> for TypeSelector<'a> {
     }
 }
 
-///
+/// An error when resolving type selectors
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectError {
-    ///
+    /// No type matched the provided query
     NoMatch,
     /// The pattern matches the declared names of different Rust types.
     Ambiguous(Vec<&'static str>),
@@ -432,6 +458,7 @@ pub enum SelectError {
 
 /// Compile-time check used by `members!`: no duplicate member names.
 #[doc(hidden)]
+#[must_use]
 pub const fn names_unique(names: &[&str]) -> bool {
     let mut i = 0;
     while i < names.len() {
@@ -467,7 +494,7 @@ pub fn freeze_members<M: Members + ?Sized>(m: &M) {
     for i in m.type_info().indices() {
         m.with_member(i, |mem| {
             if let Some(f) = mem.field() {
-                f.field_freeze()
+                f.field_freeze();
             }
         });
     }

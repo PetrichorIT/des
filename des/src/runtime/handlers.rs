@@ -4,7 +4,7 @@ use crate::{
     Error, ErrorKind,
     message::Message,
     module::{Module, current},
-    node::{self, Object, fail_with_error},
+    node::{self, Me, Object, fail_with_error},
     object,
     p2p::PointToPointDevice,
     runtime::IntoModuleTree,
@@ -244,11 +244,14 @@ type BoxedFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// An async handler
 pub struct AsyncObjectHandler {
+    me: Me<Self>,
     tx: OnceLock<Sender<Message>>,
-    fut: Mutex<Option<Box<dyn FnOnce(Receiver<Message>) -> BoxedFuture + Send + Sync>>>,
+    fut: Mutex<Option<Box<InternalSpawnFn>>>,
     require_recv: bool,
     require_join: bool,
 }
+
+type InternalSpawnFn = dyn FnOnce(Receiver<Message>) -> BoxedFuture + Send + Sync;
 
 impl AsyncObjectHandler {
     /// Sets the handler to require a join
@@ -274,6 +277,7 @@ impl AsyncObjectHandler {
         Fut: Future<Output = ()> + Send + 'static,
     {
         Self {
+            me: Me::new(),
             fut: Mutex::new(Some(Box::new(move |rx| Box::pin(f(rx))))),
             tx: OnceLock::new(),
             require_join: false,
@@ -290,6 +294,7 @@ impl AsyncObjectHandler {
         E: StdError + Send + Sync + 'static,
     {
         Self {
+            me: Me::new(),
             fut: Mutex::new(Some(Box::new(move |rx| {
                 Box::pin(async move {
                     let result = f(rx).await;
@@ -315,7 +320,7 @@ impl AsyncObjectHandler {
     }
 }
 
-object!(AsyncObjectHandler; {
+object!(AsyncObjectHandler { me }; {
     fn receive_from(&self, msg: Message) {
         if let Err(e) = self.tx.get().expect("no init").try_send(msg) {
             assert!(
@@ -341,7 +346,7 @@ object!(AsyncObjectHandler; {
 
         for p2p in node::current().get_all::<PointToPointDevice>() {
             if p2p.dispatch_ptr().is_none() {
-                p2p.set_dispatch_ptr(node::current().get_active::<dyn Object>().unwrap());
+                p2p.set_dispatch_ptr(self.me.this().cast::<dyn Object>().unwrap());
             }
         }
     }

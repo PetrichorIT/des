@@ -1,7 +1,6 @@
 use std::{
     error::Error as StdError,
-    sync::{Arc, LazyLock},
-    time::Duration,
+    sync::{Arc, LazyLock, PoisonError},
 };
 
 use tokio::task::JoinHandle;
@@ -81,34 +80,11 @@ pub fn schedule_activation<T: ?Sized + Send + Sync + 'static>(
 ) {
     EXEC_CTX.schedule_event(
         NetEvents::HandlerActivationEvent(HandlerActivationEvent {
-            handler: handler.owner,
+            handler: handler.cast_object().downgrade(),
             node: handler.node(),
             activation_fn: Box::new(move || act(handler)),
         }),
         time,
-    );
-}
-
-/// Schedule a message arrival to be executed at the given time.
-///
-/// This is a low level primitive to interact with the simulation runtime.
-/// Most public APIs like `schedule_at` or `send` are built on top of this function.
-///
-/// > *This function should only be called within the simulation*
-///
-/// # Panics
-///
-/// This function panics if the no runtime is currently active.
-/// Note that a runtime is active if a instance of [`Sim`](super::Sim) exists.
-#[track_caller]
-pub fn schedule_at(msg: Message, time: SimTime) {
-    assert!(time >= SimTime::now(), "cannot schedule events in the past");
-    schedule_message(
-        msg,
-        time,
-        Node::current()
-            .get_active::<dyn Object>()
-            .expect("must be current"),
     );
 }
 
@@ -117,20 +93,12 @@ pub fn schedule_at(msg: Message, time: SimTime) {
 pub fn schedule_message(msg: Message, time: SimTime, handler: Ptr<dyn Object>) {
     EXEC_CTX.schedule_event(
         NetEvents::HandlerActivationEvent(HandlerActivationEvent {
-            handler: handler.owner,
+            handler: handler.downgrade(),
             node: handler.node(),
             activation_fn: Box::new(move || handler.receive_from(msg)),
         }),
         time,
     );
-}
-
-/// Schedules a message arrival to be executed in `dur` time.
-///
-/// See [`schedule_at`] for more information.
-#[track_caller]
-pub fn schedule_in(msg: Message, dur: Duration) {
-    schedule_at(msg, SimTime::now() + dur);
 }
 
 /// Low-level event scheduling
@@ -194,8 +162,11 @@ impl Node {
 
     /// Assigns a tokio handle to be joined by the end of the simulation.
     pub fn join(&self, handle: JoinHandle<()>) {
-        // assert(self is active)
-        self.exec.joining.lock().unwrap().push(handle);
+        self.exec
+            .joining
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(handle);
     }
 
     /// Schedules an activation of this handler, with the provided closure
@@ -209,6 +180,10 @@ impl Node {
 
     /// Schedules an activation of this handler, with the provided closure
     /// being executed in an event enviroment at the specified time.
+    ///
+    /// # Panics
+    ///
+    /// This function panics if ther is not object `T`.
     pub fn dispatch_at<T: ?Sized + Send + Sync + 'static>(
         self: Arc<Self>,
         act: impl FnOnce(Ptr<T>) + Send + 'static,

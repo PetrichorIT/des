@@ -6,7 +6,7 @@ use crate::{
     module::{
         ModuleContext, ModuleRef, SIGNAL_MODULE_PANICED, SIGNAL_SIM_START_DONE, Signal, State, emit,
     },
-    node::{self, Node, NodePtr, ObjUID},
+    node::{self, Node, NodePtr, Object, WeakPtr},
     runtime::{
         EventExecutionContext,
         event::{EventSink, SimLifecycle},
@@ -85,7 +85,7 @@ pub struct HandlerActivationEvent {
     /// The handler that will be used to create the inital activation, where the closure is
     /// evaluated. Note that this event will not call any `Handler` specific APIs but leaf the
     /// activation to the closure
-    pub handler: ObjUID,
+    pub handler: WeakPtr<dyn Object>,
     /// The shared aggregate
     pub node: Arc<Node>,
     /// The activation that performs the event actions. The closure is provided

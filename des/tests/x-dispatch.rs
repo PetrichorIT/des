@@ -3,7 +3,7 @@ use std::cell::Cell;
 use des::{
     Sim,
     message::Message,
-    node::{Object, current, schedule_at},
+    node::{Object, current},
 };
 
 use serial_test::serial;
@@ -39,10 +39,6 @@ impl CalledHandler {
 struct CallingHandler;
 impl Object for CallingHandler {
     fn at_sim_start(&self) {
-        schedule_at(Message::default(), 1.0.into());
-    }
-
-    fn receive_from(&self, _: Message) {
         current().dispatch::<CalledHandler>(|c| c.do_set_bool());
     }
 }
@@ -145,17 +141,11 @@ fn stacked_in_stacked() {
 struct Stacked(&'static str, Option<&'static str>);
 impl Object for Stacked {
     fn at_sim_start(&self) {
-        if self.0 == "first" {
-            schedule_at(Message::default(), 1.0.into());
-        }
-    }
-
-    fn receive_from(&self, msg: Message) {
         if let Some(next) = self.1.as_ref() {
             current()
                 .get_first_by::<Stacked>(|v| v.0 == *next)
                 .unwrap()
-                .execute(|h| h.receive_from(msg))
+                .execute(|h| h.receive_from(Message::default()))
         } else {
             current()
                 .get_unique::<CalledHandler>()

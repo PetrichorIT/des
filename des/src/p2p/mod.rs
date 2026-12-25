@@ -274,7 +274,7 @@ impl PointToPointDevice {
             .borrow()
             .as_ref()
             .expect("no gate dispatch set")
-            .execute(move |v| v.receive_from(msg))
+            .execute(move |v| v.receive_from(msg));
     }
 }
 

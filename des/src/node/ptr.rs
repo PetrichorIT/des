@@ -1,8 +1,10 @@
 use std::{
     fmt,
     ops::Deref,
-    sync::{Arc, Weak},
+    sync::{Arc, PoisonError, Weak},
 };
+
+use crate::node::Object;
 
 use super::{BackLink, Node, ObjUID};
 
@@ -15,12 +17,14 @@ pub struct Ptr<T: ?Sized> {
 
 impl<T: ?Sized> Ptr<T> {
     /// The node this object is attached to.
+    #[must_use]
     pub fn node(&self) -> Arc<Node> {
         self.agg.root()
     }
 
     /// A equality not based on the deref `T` but the identity
     /// of the object itself
+    #[must_use]
     pub fn ptr_eq<U: ?Sized>(&self, other: &Ptr<U>) -> bool {
         self.owner.uid == other.owner.uid
     }
@@ -30,16 +34,27 @@ impl<T: ?Sized> Ptr<T> {
     }
 
     /// View the same object as U.
+    #[must_use]
     pub fn cast<Q: ?Sized + Send + Sync + 'static>(&self) -> Option<Ptr<Q>> {
         self.agg.find(self.owner)
     }
 
+    /// View the same object as U.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn cast_object(&self) -> Ptr<dyn Object> {
+        self.cast::<dyn Object>()
+            .expect("all members are at least objects")
+    }
+
     /// Gets all objects with views matching the query.
+    #[must_use]
     pub fn get_all<Q: ?Sized + Send + Sync + 'static>(self: &Arc<Self>) -> Vec<Ptr<Q>> {
         self.agg.get_all::<Q>()
     }
 
     /// Gets the first object with a view matching the query.
+    #[must_use]
     pub fn get_first_by<Q: ?Sized + Send + Sync + 'static>(
         self: &Arc<Self>,
         closure: impl FnMut(&Ptr<Q>) -> bool,
@@ -48,12 +63,15 @@ impl<T: ?Sized> Ptr<T> {
     }
 
     /// Some only if exactly one object is viewable as U.
+    #[must_use]
     pub fn get_unique<Q: ?Sized + Send + Sync + 'static>(self: &Arc<Self>) -> Option<Ptr<Q>> {
         self.agg.get_unique::<Q>()
     }
 
     /// A pointer that does not keep the object or its node alive. Finding the
     /// object's link scans the node's members, so it is O(objects in the node).
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
     pub fn downgrade(&self) -> WeakPtr<T> {
         let link = self
             .agg
@@ -113,6 +131,8 @@ impl<T: ?Sized> fmt::Debug for WeakPtr<T> {
 }
 impl<T: ?Sized> WeakPtr<T> {
     /// A unique ID.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
     pub fn uid(&self) -> ObjUID {
         self.link
             .uid
@@ -120,9 +140,16 @@ impl<T: ?Sized> WeakPtr<T> {
             .copied()
             .expect("a WeakPtr's object was added")
     }
+
     /// None once the object's node is gone.
+    #[must_use]
     pub fn upgrade(&self) -> Option<Ptr<T>> {
-        let home = self.link.node_backlink.lock().unwrap().upgrade()?;
+        let home = self
+            .link
+            .node_backlink
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade()?;
         let obj = self.obj.upgrade()?;
         Some(Ptr {
             agg: home,

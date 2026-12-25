@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::node::members::{PropError, SelectError};
 
-/// A error related to the config APi.
+/// A error related to the config API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub enum ConfigError {

@@ -47,6 +47,17 @@ impl PropType for Latency {
     }
 }
 
+fn from_value_with<T: PropType>(
+    value: Box<dyn PropType>,
+    f: impl FnOnce(&Value) -> Option<T>,
+) -> Result<Box<T>, Box<dyn PropType>> {
+    let built = (&*value as &dyn Any).downcast_ref::<Value>().and_then(f);
+    match built {
+        Some(t) => Ok(Box::new(t)),
+        None => Err(value),
+    }
+}
+
 /// Not serde-capable, and does not override `transform`: keeps the default (always `Err`).
 #[derive(Clone, Debug, PartialEq)]
 struct Opaque(u8);

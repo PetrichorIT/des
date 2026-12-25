@@ -23,7 +23,7 @@ const PANIC_FAILED_LOCK: &str = "failed to aquire lock";
 impl World {
     /// Retrieves the world instance.
     pub fn get() -> Arc<World> {
-        CURRENT.get_or_init(|| Arc::default()).clone()
+        CURRENT.get_or_init(Arc::default).clone()
     }
 
     /// Indicates whether this world is the process wide world.
@@ -34,6 +34,11 @@ impl World {
     }
 
     /// Registers a new node with the global registry.
+    ///
+    /// # Panics
+    ///
+    /// This function panic if the node is already registered, unnamed
+    /// or another node with the same name exist.
     #[track_caller]
     pub fn add(&self, node: NodePtr) {
         assert_ne!(
@@ -46,7 +51,7 @@ impl World {
             "node under this name already exists"
         );
 
-        self.nodes.lock().expect(PANIC_FAILED_LOCK).push(node)
+        self.nodes.lock().expect(PANIC_FAILED_LOCK).push(node);
     }
 
     /// Retrieve the node based on a selector.

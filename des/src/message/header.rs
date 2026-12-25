@@ -78,7 +78,7 @@ impl PartialEq for Header {
                     other
                         .last_device
                         .as_ref()
-                        .map_or(false, |oth| slf.ptr_eq(&oth))
+                        .is_some_and(|oth| slf.ptr_eq(oth))
                 })
             && self.src == other.src
             && self.dst == other.dst

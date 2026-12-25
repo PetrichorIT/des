@@ -65,6 +65,7 @@ mod macros;
 mod tests;
 
 pub use self::api::*;
+pub use self::proc::*;
 pub use self::ptr::*;
 
 type AnyBox = Box<dyn Any + Send + Sync>;
@@ -90,12 +91,16 @@ impl ObjUID {
             type_name: type_name::<C>(),
         }
     }
+
     /// The numeric id, unique within the process.
+    #[must_use]
     pub fn id(&self) -> u64 {
         self.uid
     }
+
     /// Name of the object's concrete type (not of the view it was reached
     /// through). For diagnostics only: the text is not guaranteed stable.
+    #[must_use]
     pub fn type_name(&self) -> &'static str {
         self.type_name
     }
@@ -142,6 +147,7 @@ pub struct Me<T> {
 
 impl<T> Me<T> {
     /// Creates a new uninitailized `&self` pointer.
+    #[must_use]
     pub fn new() -> Self {
         Me {
             link: Arc::new(BackLink::empty()),
@@ -150,11 +156,13 @@ impl<T> Me<T> {
     }
 
     /// False until the object has been added to a node.
+    #[must_use]
     pub fn is_initialized(&self) -> bool {
         self.link.uid.get().is_some()
     }
 
     /// The object's id, or None while uninitialized. It survives the node.
+    #[must_use]
     pub fn uid(&self) -> Option<ObjUID> {
         self.link.uid.get().copied()
     }
@@ -163,8 +171,9 @@ impl<T> Me<T> {
     ///
     /// # Panics
     ///
-    /// This function panics if the self-ptr is uninitalized
+    /// This function panics if the self-ptr is uninitialized
     #[track_caller]
+    #[must_use]
     pub fn node(&self) -> Arc<Node> {
         // Upgrade under the lock: a merge cannot free the old home before it
         // has taken this lock to rewrite it.
@@ -180,6 +189,12 @@ impl<T> Me<T> {
 impl<T: Send + Sync + 'static> Me<T> {
     /// A pointer to this very object. Do not store the result in the object:
     /// that is a reference cycle.
+    ///
+    /// # Panics
+    ///
+    /// This function panics if the self pointer is not initialized or
+    /// the node state is corrupted.
+    #[must_use]
     pub fn this(&self) -> Ptr<T> {
         let uid = self.uid().expect("no this: uid");
         self.node().find(uid).expect("no this: not found")
@@ -187,6 +202,7 @@ impl<T: Send + Sync + 'static> Me<T> {
 
     /// A pointer to this very object. Do not store the result in the object:
     /// that is a reference cycle.
+    #[must_use]
     pub fn try_this(&self) -> Option<Ptr<T>> {
         let uid = self.uid()?;
         self.node().find(uid)
@@ -202,7 +218,7 @@ impl<T> Default for Me<T> {
 impl<T> fmt::Debug for Me<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.uid() {
-            Some(uid) => write!(f, "Me({:?})", uid),
+            Some(uid) => write!(f, "Me({uid:?})"),
             None => f.write_str("Me(uninitialized)"),
         }
     }
@@ -226,6 +242,10 @@ impl<C: Send + Sync + 'static> Registrar<C> {
     /// To enables the view, provide a casting function. This should mostly
     /// be the identity function `|v| v` that creates the `dyn Trait` pointer
     /// through coercion rules.
+    ///
+    /// # Panics
+    ///
+    /// This function panics if a view `U` was already registered.
     pub fn view<U>(&mut self, cast: fn(Arc<C>) -> Arc<U>)
     where
         U: ?Sized + Send + Sync + 'static,
@@ -289,6 +309,7 @@ pub trait Object: Send + Sync + 'static {
     fn at_sim_end(&self) {}
 
     #[doc(hidden)]
+    #[must_use]
     fn type_name() -> &'static str
     where
         Self: Sized,
@@ -304,7 +325,7 @@ pub trait Object: Send + Sync + 'static {
         None
     }
 
-    ///
+    /// TODO: remove
     fn receive_from(&self, msg: Message) {
         let _ = msg;
     }
@@ -361,16 +382,19 @@ const STATE_ENDED: u8 = 2;
 
 impl Node {
     /// Creates a new node
+    #[must_use]
     pub fn unnamed() -> Arc<Self> {
         Self::new(ObjectPath::default())
     }
 
     /// new
+    #[must_use]
     pub fn new(path: ObjectPath) -> Arc<Self> {
         Self::new_in(path, &World::get())
     }
 
     /// Creates a new node in the provided world
+    #[must_use]
     pub fn new_in(path: ObjectPath, world: &Arc<World>) -> Arc<Self> {
         Arc::new(Self {
             table: RwLock::new(Table {
@@ -379,11 +403,12 @@ impl Node {
             }),
             world: Arc::downgrade(world),
             exec: Exec::default(),
-            forward: Default::default(),
+            forward: OnceLock::default(),
         })
     }
 
     /// A handle to the global scope of this simulation.
+    #[allow(clippy::missing_panics_doc)]
     pub fn world(&self) -> Arc<World> {
         self.world.upgrade().expect("world dropped")
     }
@@ -422,6 +447,11 @@ impl Node {
     }
 
     /// Adds a new object to the node
+    ///
+    /// # Panics
+    ///
+    /// This function panics if the `Me` pointers
+    /// in the provided argument are already initialized.
     pub fn add<C: Object>(self: &Arc<Self>, value: C) -> Ptr<C> {
         // (1) All possible processing runs here before the locks are taken
 
@@ -486,6 +516,11 @@ impl Node {
     }
 
     /// Absorb `other`. Existing Ptrs to either side stay valid.
+    ///
+    /// # Panics
+    ///
+    /// This function panics if there is a naming conflict
+    /// or both nodes have already done async work.
     pub fn merge(self: &Arc<Self>, other: &Arc<Self>) {
         // (1) Ensure no concurrent merge
         let _serial = MERGE.lock().unwrap();
@@ -499,13 +534,13 @@ impl Node {
         // which MERGE serializes, so this cannot go stale.
         {
             let (ws, ls) = (win.table.read(), lose.table.read());
-            if !ws.path.as_str().is_empty() && !ls.path.as_str().is_empty() {
-                panic!("cannot merge, both runtimes are named");
-            }
+            assert!(
+                ws.path.as_str().is_empty() || ls.path.as_str().is_empty(),
+                "cannot merge, both runtimes are named"
+            );
         }
-        if lose.exec.is_live() {
-            panic!("cannot merge, loser has runtime")
-        }
+
+        assert!(!lose.exec.is_live(), "cannot merge, loser has runtime");
 
         let mut w = win.table.write();
         let mut l = lose.table.write();
@@ -556,7 +591,7 @@ impl Node {
     ) -> Option<Ptr<Q>> {
         self.read(move |agg, t| {
             let views = t.views.get(&TypeId::of::<Q>()).into_iter().flatten();
-            views.filter_map(|v| agg.ptr(v)).filter(closure).next()
+            views.filter_map(|v| agg.ptr(v)).find(closure)
         })
     }
 
@@ -565,16 +600,6 @@ impl Node {
         self.read(|agg, t| match t.views.get(&TypeId::of::<Q>())?.as_slice() {
             [only] => agg.ptr(only),
             _ => None,
-        })
-    }
-
-    /// Some only if exactly one object is viewable as U.
-    pub fn get_active<Q: ?Sized + Send + Sync + 'static>(self: &Arc<Self>) -> Option<Ptr<Q>> {
-        self.read(|agg, t| {
-            let view = t.views.get(&TypeId::of::<Q>())?.iter().find(|v| {
-                Some(v.owner.uid) == agg.exec.activation.lock().unwrap().map(|v| v.uid)
-            })?;
-            agg.ptr(view)
         })
     }
 

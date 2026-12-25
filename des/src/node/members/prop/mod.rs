@@ -12,7 +12,7 @@
 use std::any::{Any, type_name};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -36,6 +36,10 @@ pub trait PropType: Any + Send {
 
     /// Transform a typed prop into another typed prop. On failure the original
     /// box is handed back untouched.
+    ///
+    /// # Errors
+    ///
+    /// If the transfomation is not possible, return the provide argument as is.
     fn transform(value: Box<dyn PropType>) -> Result<Box<Self>, Box<dyn PropType>>
     where
         Self: Sized,
@@ -64,9 +68,7 @@ impl<T: DeserializeOwned + Serialize + Any + Send> PropType for T {
     }
 }
 
-/// Turn a boxed prop into a `T`: the same type passes through, anything else
-/// goes through `T::transform`. On failure the original box is returned.
-pub fn convert<T: PropType>(value: Box<dyn PropType>) -> Result<Box<T>, Box<dyn PropType>> {
+fn convert<T: PropType>(value: Box<dyn PropType>) -> Result<Box<T>, Box<dyn PropType>> {
     if (&*value as &dyn Any).is::<T>() {
         let any: Box<dyn Any> = value;
         return Ok(any.downcast::<T>().expect("type was just checked"));
@@ -74,30 +76,19 @@ pub fn convert<T: PropType>(value: Box<dyn PropType>) -> Result<Box<T>, Box<dyn 
     T::transform(value)
 }
 
-/// Helper for hand-written `transform`s: if the box holds a `Value`, let `f`
-/// build the `T` from it; otherwise (or if `f` declines) give the box back.
-pub fn from_value_with<T: PropType>(
-    value: Box<dyn PropType>,
-    f: impl FnOnce(&Value) -> Option<T>,
-) -> Result<Box<T>, Box<dyn PropType>> {
-    let built = (&*value as &dyn Any).downcast_ref::<Value>().and_then(f);
-    match built {
-        Some(t) => Ok(Box::new(t)),
-        None => Err(value),
-    }
-}
-
 // ====================================================================
 // shared helpers
 // ====================================================================
 
 /// The last `::` segment of a type path.
+#[must_use]
 pub fn short_type_name(full: &str) -> &str {
     full.rsplit("::").next().unwrap_or(full)
 }
 
 /// Matches a full type path, or its last `::` segment. Types with generic
 /// arguments only match by full path.
+#[must_use]
 pub fn matches_type(full: &str, pattern: &str) -> bool {
     full == pattern || short_type_name(full) == pattern
 }
@@ -139,6 +130,7 @@ impl<T: PropType> Prop<T> {
 
     /// Reject values for which `f` returns `Err`, on every route that sets the
     /// value (typed, `Value`, text). The initial value is not checked.
+    #[must_use]
     pub fn validated(
         mut self,
         f: impl Fn(&T) -> Result<(), String> + Send + Sync + 'static,
@@ -157,7 +149,7 @@ impl<T: PropType> Prop<T> {
     }
     // A panic while holding the lock must not make the value unreadable forever.
     fn lock(&self) -> MutexGuard<'_, T> {
-        self.value.lock().unwrap_or_else(|e| e.into_inner())
+        self.value.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn frozen_now(&self) -> bool {
@@ -199,11 +191,19 @@ impl<T: PropType> Prop<T> {
     }
 
     /// Validate, check freezing, store.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the prop is frozen or the validator fails.
     pub fn set(&self, v: T) -> Result<(), PropError> {
         self.replace(v).map(drop)
     }
 
     /// Like `set`, but hands back the previous value, taken in the same critical section.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the prop is frozen or the validation fails.
     pub fn replace(&self, v: T) -> Result<T, PropError> {
         if self.frozen_now() {
             return Err(PropError::Frozen);
@@ -212,8 +212,13 @@ impl<T: PropType> Prop<T> {
         let mut g = self.lock();
         Ok(std::mem::replace(&mut *g, v))
     }
+
     /// Mutate in place, e.g. to count. Honours freezing; the validator is not consulted.
     /// The closure runs under the lock: do not touch this property inside it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the prop is frozen.
     pub fn update<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, PropError> {
         let mut g = self.lock();
         if self.frozen_now() {
@@ -230,16 +235,27 @@ impl<T: PropType> Prop<T> {
             Ok(b) => Ok(*b),
             Err(orig) => Err(PropError::Type {
                 expected: type_name::<T>(),
-                got: yaml::to_string(&(&*orig).as_value()),
+                got: yaml::to_string(&(*orig).as_value()),
             }),
         }
     }
+
     /// Would `assign` succeed? Converts a clone and discards it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if an assigment would fail.
     pub fn check(&self, v: &Value) -> Result<(), PropError> {
         let t = self.convert_checked(Box::new(v.clone()))?;
         self.validate(&t)
     }
+
     /// Set from any boxed `PropType` (usually a `Value`).
+    ///
+    /// # Errors
+    ///
+    /// Fails if either the validator or the freezing state does
+    /// not allow this operation.
     pub fn assign(&self, v: Box<dyn PropType>) -> Result<(), PropError> {
         let t = self.convert_checked(v)?;
         self.set(t)
@@ -306,8 +322,7 @@ pub(crate) mod yaml {
 
     pub(crate) fn to_string(v: &Value) -> String {
         serde_norway::to_string(v)
-            .map(|s| s.trim_end().to_string())
-            .unwrap_or_else(|_| "<unprintable>".into())
+            .map_or_else(|_| "<unprintable>".into(), |s| s.trim_end().to_string())
     }
 
     pub(crate) fn string(s: impl Into<String>) -> Value {

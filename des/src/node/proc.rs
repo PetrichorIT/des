@@ -6,23 +6,22 @@
 //! # Async model
 //!
 //! Tasks are not associated to any particular object, but rather
-//! the how object itself. Async work happens in Node::drain, but
-//! the runtime is entered with rt_dispatch(). The model for event execution
+//! the how object itself. Async work happens in `Node::drain`, but
+//! the runtime is entered with `rt_dispatch`. The model for event execution
 //! should be:
 //!
 //! 1. Set active node
 //! 2. Enter runtime ctx, schedule time drivers (if observable in sync)
-//! 3. Set active object (if handler activation)
-//! 4. Execute object-closure (if handler activation)
-//! 5. Nested calls to other objects using Ptr::execute
-//! 6. Unset active node (TODO: maybe)
-//! 7. Node::drain, execute async tasks work
-//! 8. Time driver cleanup
+//! 3. Execute object-closure (if handler activation)
+//! 4. Nested calls to other objects using `Ptr::execute`
+//! 5. Unset active node (TODO: maybe)
+//! 6. `Node::drain`, execute async tasks work
+//! 7. Time driver cleanup
 //!
 //! ## Nesting
 //!
-//! One node (from an async context) may call into another nodes context with Ptr::execute.
-//! While this is tricky, we allow it. This causes a rt_dispatch / drain on the other node.
+//! One node (from an async context) may call into another nodes context with `Ptr::execute`.
+//! While this is tricky, we allow it. This causes a `rt_dispatch` / `drain` on the other node.
 //! Note that this will be deferred and executed in the top-level drain. Drain must ensure
 //! the right global configuration.
 //!
@@ -34,7 +33,7 @@
 //!
 //! Tasks can be registered as joinable, so that the runtime tries to join these tasks
 //! at the end of the simulation. This can be used to just forward task errors, but also
-//! using require_join to ensure termination.
+//! using `require_join` to ensure termination.
 
 use std::{
     any::Any,
@@ -43,7 +42,7 @@ use std::{
     fmt, mem,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -55,7 +54,7 @@ use tokio::{
 };
 
 use crate::{
-    node::{Me, ObjUID, Ptr, schedule_activation, schedule_event},
+    node::{Me, ObjUID, Object, Ptr, WeakPtr, schedule_activation, schedule_event},
     runtime::{NetEvents, NodeEvent, NodeEventKind},
     time::{Driver, SimTime, TimerSlot},
 };
@@ -71,10 +70,20 @@ pub(super) struct Exec {
     /// Held for the duration of a drain (serializes drains) and by shutdown.
     pub rt: Mutex<Option<Runtime>>,
     pub closed: AtomicBool,
-
-    pub activation: Mutex<Option<ObjUID>>,
     pub driver: Mutex<Option<Driver>>,
     pub joining: Mutex<Vec<JoinHandle<()>>>,
+
+    pub initiator: Mutex<Option<Initiator>>,
+}
+
+/// The initator of the current node activity
+#[non_exhaustive]
+#[derive(Debug, Clone)]
+pub enum Initiator {
+    /// An object activation, scheduled through `Ptr::schedule_*`
+    Object(WeakPtr<dyn Object>),
+    /// A node event, not associated with any particular object.
+    Node(Weak<Node>),
 }
 
 unsafe impl Send for Driver {}
@@ -93,7 +102,7 @@ impl Exec {
             return Ok(h.clone());
         }
 
-        let mut g = self.rt.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.rt.lock().unwrap_or_else(PoisonError::into_inner);
         if self.closed.load(Ordering::Acquire) {
             return Err(RuntimeClosed);
         }
@@ -130,11 +139,11 @@ impl Exec {
     /// Run every ready task (see `DRAIN_ROUNDS`). The main future is only ever a lone yield:
     /// anything that could wait would park the thread and hang the simulation.
     fn drain_once(&self) {
-        let g = self.rt.lock().unwrap_or_else(|e| e.into_inner());
+        let g = self.rt.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(rt) = g.as_ref() {
             rt.block_on(async {
                 for _ in 0..DRAIN_ROUNDS {
-                    yield_now().await
+                    yield_now().await;
                 }
             });
         }
@@ -142,7 +151,11 @@ impl Exec {
 
     pub(super) fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
-        let rt = self.rt.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let rt = self
+            .rt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         if let Some(rt) = rt {
             rt.shutdown_background();
         } // drops pending tasks; allowed from any context
@@ -166,7 +179,9 @@ impl std::error::Error for RuntimeClosed {}
 /// Why [`Me::spawn`] failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpawnError {
+    /// An `Me` related error
     Me(String),
+    /// A runtime has been closed
     Closed,
 }
 
@@ -232,9 +247,23 @@ impl Drop for DrainGuard {
 }
 
 impl Node {
+    /// Returns the initiating event
+    pub fn initator(&self) -> Initiator {
+        self.exec
+            .initiator
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("no init") // TODO: change API
+    }
+
     /// Spawn a future on this node's runtime, creating the runtime on first use. The
     /// task first runs at the next drain: the end of the enclosing `dispatch`, or an
     /// explicit [`Node::drain`] (setup-time spawns therefore run when `sim_start` ends).
+    ///
+    /// # Errors
+    ///
+    /// Refuses to spawn if the runtime is closed.
     pub fn spawn<F>(self: &Arc<Self>, fut: F) -> Result<JoinHandle<F::Output>, RuntimeClosed>
     where
         F: Future + Send + 'static,
@@ -243,10 +272,12 @@ impl Node {
         Ok(self.root().exec.handle()?.spawn(fut))
     }
 
+    /// TODO: doc
     pub fn execute<R>(self: &Arc<Self>, f: impl FnOnce() -> R) -> R {
         self.rt_dispatch(unsafe { mem::transmute(&()) }, f)
     }
 
+    #[allow(clippy::unused_self)]
     pub(super) fn rt_in_drain(&self) -> bool {
         CTX.with(|c| c.in_drain.get())
     }
@@ -271,9 +302,7 @@ impl Node {
         f: impl FnOnce() -> R,
     ) -> R {
         let root = self.root();
-        let handle = if create {
-            root.exec.handle().ok()
-        } else if root.exec.is_live() {
+        let handle = if create || root.exec.is_live() {
             root.exec.handle().ok()
         } else {
             None
@@ -314,7 +343,7 @@ impl Node {
             n.exec.drain_once();
             println!("[{}] drain::end", n.path());
             for d in CTX.with(|c| c.deferred.take()) {
-                if !work.iter().any(|w| Arc::ptr_eq(&w, &d)) {
+                if !work.iter().any(|w| Arc::ptr_eq(w, &d)) {
                     work.push_back(d);
                 }
             }
@@ -323,7 +352,11 @@ impl Node {
 }
 
 impl<T> Me<T> {
-    /// Spawn on the object's node. Fails while the object is uninitialized or after `sim_end`.
+    /// Spawn on the object's node.
+    ///
+    /// # Errors
+    ///
+    /// Fails while the object is uninitialized or after `sim_end`.
     #[track_caller]
     pub fn spawn<F>(&self, fut: F) -> Result<JoinHandle<F::Output>, SpawnError>
     where
@@ -338,6 +371,11 @@ impl<T: Send + Sync + 'static> Me<T> {
     /// Spawn a future built from a pointer to this very object. The task owns the `Ptr`,
     /// which keeps the node alive until the task ends or `sim_end` drops it; hold a
     /// `WeakPtr` inside long-lived loops to avoid that.
+    ///
+    /// # Errors
+    ///
+    /// This function panic if the `Me` is uninitialized or
+    /// the node-local tokio runtime refuses the operation.
     pub fn spawn_with<F, Fut>(&self, f: F) -> Result<JoinHandle<Fut::Output>, SpawnError>
     where
         F: FnOnce(Ptr<T>) -> Fut,
@@ -355,7 +393,8 @@ static ACTIVE_NODE: SwapLock<Option<Arc<Node>>> = SwapLock::new(None);
 pub(super) struct NodeActiveGuard;
 
 impl NodeActiveGuard {
-    pub(super) fn activate(node: &Arc<Node>) -> Self {
+    pub(super) fn activate(node: &Arc<Node>, initator: Initiator) -> Self {
+        *node.exec.initiator.lock().unwrap() = Some(initator);
         ACTIVE_NODE.swap(&mut Some(node.clone()));
         NodeActiveGuard
     }
@@ -372,6 +411,10 @@ const PANIC_NO_CURRENT_NODE: &str =
 
 impl Node {
     /// See [`current`](super::api::current).
+    ///
+    /// # Panics
+    ///
+    /// This function panics if there is no active node.
     #[track_caller]
     pub fn current() -> Arc<Node> {
         ACTIVE_NODE.read().clone().expect(PANIC_NO_CURRENT_NODE)
@@ -413,15 +456,16 @@ impl<T: ?Sized + Send + Sync + 'static> Ptr<T> {
 // # Main API
 
 impl Node {
-    pub(crate) fn handle_activation(self: &Arc<Self>, owner: ObjUID, f: impl FnOnce()) {
+    pub(crate) fn handle_activation(
+        self: &Arc<Self>,
+        owner: WeakPtr<dyn Object>,
+        f: impl FnOnce(),
+    ) {
         println!("######");
 
-        let guard = NodeActiveGuard::activate(self);
+        let guard = NodeActiveGuard::activate(self, Initiator::Object(owner));
 
         self.rt_dispatch(&guard, || {
-            // let ctx = ProcessingCtx::from_activation(&act);
-            self.set_activation(owner);
-
             Harness::new(self).exec(f).catch();
         });
 
@@ -430,52 +474,17 @@ impl Node {
 
     fn handle_direct_activation<R>(
         &self,
-        owner: ObjUID,
+        _owner: ObjUID,
         f: impl FnOnce() -> R + Send + 'static,
     ) -> R {
-        let prev = self.set_stacked_activation(owner);
-
-        // No Tokio as is already activated
-        let mut result = None;
-
-        Harness::new(self).exec(|| result = Some(f())).catch();
-
-        self.set_activation_opt(prev);
-
-        result.unwrap()
+        f() // TODO: discuss whether this API is needed anymore
     }
 }
 
 // # Helpers
 
 impl Node {
-    pub(super) fn set_activation(&self, id: ObjUID) {
-        println!("{} ## joining {:?}", SimTime::now(), id);
-        *self.exec.activation.lock().unwrap() = Some(id);
-    }
-
-    pub(super) fn set_activation_opt(&self, id: Option<ObjUID>) {
-        println!("{} ## joining-opt {:?}", SimTime::now(), id);
-        *self.exec.activation.lock().unwrap() = id;
-    }
-
-    fn set_stacked_activation(&self, id: ObjUID) -> Option<ObjUID> {
-        println!(
-            "{} ## suspending {:?}",
-            SimTime::now(),
-            *self.exec.activation.lock().unwrap()
-        );
-        println!("{} ## sub-joining {:?}", SimTime::now(), id);
-        self.exec.activation.lock().unwrap().replace(id)
-    }
-
     pub(super) fn finish(self: &Arc<Self>, guard: NodeActiveGuard) {
-        println!(
-            "{} ## leaving {:?}",
-            SimTime::now(),
-            *self.exec.activation.lock().unwrap()
-        );
-        *self.exec.activation.lock().unwrap() = None;
         self.driver_schedule_wakeups();
         drop(guard);
     }
@@ -490,7 +499,7 @@ impl Node {
             bumpable.into_iter().for_each(TimerSlot::wake_all);
             driver.set();
         } else {
-            eprintln!("no timer driver @ driver wakeup handles")
+            eprintln!("no timer driver @ driver wakeup handles");
         }
     }
 

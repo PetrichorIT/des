@@ -8,7 +8,7 @@ use crate::{
     Error, ErrorKind, Failure, JoinErrorKind,
     node::{
         Member, Node, STATE_CREATED, STATE_ENDED, STATE_STARTED,
-        proc::{Harness, NodeActiveGuard},
+        proc::{Harness, Initiator, NodeActiveGuard},
     },
     runtime::NodeEventKind,
 };
@@ -17,7 +17,7 @@ use crate::{
 
 impl Node {
     pub(crate) fn handle_node_scope(self: &Arc<Self>, _kind: NodeEventKind) {
-        let guard = NodeActiveGuard::activate(self);
+        let guard = NodeActiveGuard::activate(self, Initiator::Node(Arc::downgrade(self)));
 
         self.rt_dispatch(&guard, || ());
 
@@ -34,12 +34,10 @@ impl Node {
             "sim_end must not be called from inside a task"
         );
 
-        let guard = NodeActiveGuard::activate(self);
+        let guard = NodeActiveGuard::activate(self, Initiator::Node(Arc::downgrade(self)));
 
         self.rt_dispatch(&guard, || {
             for leaf in self.members() {
-                self.set_activation(*leaf.link.uid.get().unwrap());
-
                 if leaf
                     .state
                     .compare_exchange(
@@ -66,12 +64,10 @@ impl Node {
             "sim_end must not be called from inside a task"
         );
 
-        let guard = NodeActiveGuard::activate(self);
+        let guard = NodeActiveGuard::activate(self, Initiator::Node(Arc::downgrade(self)));
 
         self.rt_dispatch_with(false, &guard, || {
             for leaf in self.members().into_iter().rev() {
-                self.set_activation(*leaf.link.uid.get().unwrap());
-
                 if leaf
                     .state
                     .compare_exchange(
@@ -117,7 +113,6 @@ impl Node {
 
     fn try_join_all(self: &Arc<Node>) -> Result<(), Vec<Error>> {
         let mut pending = self.exec.joining.lock().unwrap();
-        dbg!(pending.len());
         if pending.is_empty() {
             return Ok(());
         }
