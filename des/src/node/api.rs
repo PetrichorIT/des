@@ -7,9 +7,9 @@ use tokio::task::JoinHandle;
 
 use crate::{
     Error, ObjectPath,
-    message::Message,
     module::UnwindBehaviour,
-    node::{Node, Object, Ptr},
+    net::{Receiver, message::Message},
+    node::{Node, Ptr},
     runtime::{EventExecutionContext, HandlerActivationEvent, NetEvents},
     time::SimTime,
 };
@@ -90,12 +90,12 @@ pub fn schedule_activation<T: ?Sized + Send + Sync + 'static>(
 
 /// TODO: Doc
 #[track_caller]
-pub fn schedule_message(msg: Message, time: SimTime, handler: Ptr<dyn Object>) {
+pub fn schedule_message(msg: Message, time: SimTime, handler: Ptr<dyn Receiver>) {
     EXEC_CTX.schedule_event(
         NetEvents::HandlerActivationEvent(HandlerActivationEvent {
-            handler: handler.downgrade(),
+            handler: handler.cast_object().downgrade(),
             node: handler.node(),
-            activation_fn: Box::new(move || handler.receive_from(msg)),
+            activation_fn: Box::new(move || handler.receive(msg)),
         }),
         time,
     );

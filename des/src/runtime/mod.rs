@@ -2,7 +2,8 @@ use crate::{
     Error, ErrorKind, Failure,
     gate::Connection,
     module::{DummyModule, MOD_CTX, ModuleContext, try_current},
-    node::{self, Node, Object, Ptr},
+    net::{self, Receiver},
+    node::{self, Node, Ptr},
     prelude::{GateRef, Message, Module, ModuleRef, ObjectPath},
     runtime::{
         bench::Profiler, event::FutureEventSet, limit::RuntimeLimit, result::RuntimeResult,
@@ -674,10 +675,10 @@ impl<A: SimLifecycle> Sim<A> {
     }
 
     /// TODO: Doc
-    pub fn schedule_message_to<T: Object>(
+    pub fn schedule_message_to(
         &mut self,
-        msg: impl Into<Message>,
-        handler: Ptr<T>,
+        msg: impl Into<net::message::Message>,
+        handler: Ptr<dyn Receiver>,
         time: SimTime,
     ) {
         let msg = msg.into();
@@ -685,7 +686,7 @@ impl<A: SimLifecycle> Sim<A> {
             NetEvents::HandlerActivationEvent(HandlerActivationEvent {
                 handler: handler.cast_object().downgrade(),
                 node: handler.node(),
-                activation_fn: Box::new(move || handler.receive_from(msg)),
+                activation_fn: Box::new(move || handler.receive(msg)),
             }),
             time,
         );

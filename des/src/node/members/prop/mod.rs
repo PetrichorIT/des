@@ -68,7 +68,7 @@ impl<T: DeserializeOwned + Serialize + Any + Send> PropType for T {
     }
 }
 
-fn convert<T: PropType>(value: Box<dyn PropType>) -> Result<Box<T>, Box<dyn PropType>> {
+pub(super) fn convert<T: PropType>(value: Box<dyn PropType>) -> Result<Box<T>, Box<dyn PropType>> {
     if (&*value as &dyn Any).is::<T>() {
         let any: Box<dyn Any> = value;
         return Ok(any.downcast::<T>().expect("type was just checked"));

@@ -65,16 +65,16 @@ fn builder_panic_missing_parent() {
     sim.xnode_simple("bob.bombardil", NopModule);
 }
 
-#[test]
-#[serial]
-#[should_panic = "cannot create gate 'bob.port', because node 'bob' does not exist"]
-fn builder_panic_gate_missing_node() {
-    let mut sim = Sim::new(());
-    sim.xnode_simple("alice", NopModule);
-    let _ = sim.xgate("alice", "port");
-
-    let _ = sim.xgate("bob", "port");
-}
+// #[test]
+// #[serial]
+// #[should_panic = "cannot create gate 'bob.port', because node 'bob' does not exist"]
+// fn builder_panic_gate_missing_node() {
+//     let mut sim = Sim::new(());
+//     sim.xnode_simple("alice", NopModule);
+//     let _ = sim.xgate("alice", "port");
+//
+//     let _ = sim.xgate("bob", "port");
+// }
 
 // #[test]
 // #[serial]

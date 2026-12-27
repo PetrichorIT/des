@@ -2,7 +2,6 @@ use std::cell::Cell;
 
 use des::{
     Sim,
-    message::Message,
     node::{Object, current},
 };
 
@@ -141,11 +140,19 @@ fn stacked_in_stacked() {
 struct Stacked(&'static str, Option<&'static str>);
 impl Object for Stacked {
     fn at_sim_start(&self) {
+        if self.0 == "first" {
+            self.do_something();
+        }
+    }
+}
+
+impl Stacked {
+    fn do_something(&self) {
         if let Some(next) = self.1.as_ref() {
             current()
                 .get_first_by::<Stacked>(|v| v.0 == *next)
                 .unwrap()
-                .execute(|h| h.receive_from(Message::default()))
+                .execute(|h| h.do_something())
         } else {
             current()
                 .get_unique::<CalledHandler>()

@@ -4,9 +4,9 @@ use crate::{
     Error, ErrorKind,
     message::Message,
     module::{Module, current},
-    node::{self, Me, Object, fail_with_error},
+    net::{self, Receiver},
+    node::{self, Me, fail_with_error},
     object,
-    p2p::PointToPointDevice,
     runtime::IntoModuleTree,
 };
 use std::{
@@ -245,13 +245,14 @@ type BoxedFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// An async handler
 pub struct AsyncObjectHandler {
     me: Me<Self>,
-    tx: OnceLock<Sender<Message>>,
+    tx: OnceLock<mpsc::Sender<net::message::Message>>,
     fut: Mutex<Option<Box<InternalSpawnFn>>>,
     require_recv: bool,
     require_join: bool,
 }
 
-type InternalSpawnFn = dyn FnOnce(Receiver<Message>) -> BoxedFuture + Send + Sync;
+type InternalSpawnFn =
+    dyn FnOnce(mpsc::Receiver<net::message::Message>) -> BoxedFuture + Send + Sync;
 
 impl AsyncObjectHandler {
     /// Sets the handler to require a join
@@ -272,7 +273,7 @@ impl AsyncObjectHandler {
     /// Creates a new async handler
     pub fn new<F, Fut>(f: F) -> Self
     where
-        F: FnOnce(Receiver<Message>) -> Fut,
+        F: FnOnce(mpsc::Receiver<net::message::Message>) -> Fut,
         F: Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
@@ -288,7 +289,7 @@ impl AsyncObjectHandler {
     /// A failable API
     pub fn failable<F, Fut, E>(f: F) -> Self
     where
-        F: FnOnce(Receiver<Message>) -> Fut,
+        F: FnOnce(mpsc::Receiver<net::message::Message>) -> Fut,
         F: Send + Sync + 'static,
         Fut: Future<Output = Result<(), E>> + Send + 'static,
         E: StdError + Send + Sync + 'static,
@@ -312,7 +313,7 @@ impl AsyncObjectHandler {
     /// Shortcut for IO errors
     pub fn io<F, Fut, E>(f: F) -> Self
     where
-        F: FnOnce(Receiver<Message>) -> Fut,
+        F: FnOnce(mpsc::Receiver<net::message::Message>) -> Fut,
         F: Send + Sync + 'static,
         Fut: Future<Output = Result<(), io::Error>> + Send + 'static,
     {
@@ -320,16 +321,7 @@ impl AsyncObjectHandler {
     }
 }
 
-object!(AsyncObjectHandler { me }; {
-    fn receive_from(&self, msg: Message) {
-        if let Err(e) = self.tx.get().expect("no init").try_send(msg) {
-            assert!(
-                !self.require_recv,
-                "failed to receive an incoming packet: {e}"
-            );
-        }
-    }
-
+object!(AsyncObjectHandler { me }: Receiver; {
     fn at_sim_start(&self) {
         let (tx, rx) = mpsc::channel(8);
         self.tx.set(tx).expect("was set before");
@@ -343,18 +335,23 @@ object!(AsyncObjectHandler { me }; {
         if self.require_join {
             node::current().join(handle);
         }
-
-        for p2p in node::current().get_all::<PointToPointDevice>() {
-            if p2p.dispatch_ptr().is_none() {
-                p2p.set_dispatch_ptr(self.me.this().cast::<dyn Object>().unwrap());
-            }
-        }
     }
 });
 
+impl Receiver for AsyncObjectHandler {
+    fn receive(&self, msg: net::message::Message) {
+        if let Err(e) = self.tx.get().expect("no init").try_send(msg) {
+            assert!(
+                !self.require_recv,
+                "failed to receive an incoming packet: {e}"
+            );
+        }
+    }
+}
+
 cfg_async! {
     use tokio::{
-        sync::mpsc::{self, Receiver, Sender},
+        sync::mpsc,
     };
     use std::{future::Future, fmt::Formatter, pin::Pin};
 
@@ -393,14 +390,14 @@ cfg_async! {
     {
         generator: BoxedGen,
 
-        tx: Sender<Message>,
-        rx: Option<Receiver<Message>>,
+        tx: mpsc::Sender<Message>,
+        rx: Option<mpsc::Receiver<Message>>,
 
         require_recv: bool,
         require_join: bool,
     }
 
-    type BoxedGen = Box<dyn FnMut(Receiver<Message>) -> BoxedFuture + Send>;
+    type BoxedGen = Box<dyn FnMut(mpsc::Receiver<Message>) -> BoxedFuture + Send>;
 
     impl AsyncHandler {
         /// Sets the handler to require a join
@@ -422,7 +419,7 @@ cfg_async! {
         #[allow(clippy::missing_panics_doc)]
         pub fn once<Once, Fut>(once: Once) -> Self
         where
-            Once: FnOnce(Receiver<Message>) -> Fut,
+            Once: FnOnce(mpsc::Receiver<Message>) -> Fut,
             Once: Send + 'static,
             Fut: Future<Output = ()>,
             Fut: Send + 'static,
@@ -447,7 +444,7 @@ cfg_async! {
         /// Creates a new instance using the generator function.
         pub fn new<Gen, Fut>(mut generator: Gen) -> Self
         where
-            Gen: FnMut(Receiver<Message>) -> Fut,
+            Gen: FnMut(mpsc::Receiver<Message>) -> Fut,
             Gen: Send + 'static,
             Fut: Future<Output = ()>,
             Fut: Send + 'static,
@@ -466,7 +463,7 @@ cfg_async! {
         #[allow(clippy::missing_panics_doc)]
         pub fn failable<Failable, Fut, Err>(mut generator: Failable) -> Self
         where
-            Failable: FnMut(Receiver<Message>) -> Fut,
+            Failable: FnMut(mpsc::Receiver<Message>) -> Fut,
             Failable: Send + 'static,
             Fut: Future<Output = Result<(), Err>>,
             Fut: Send + 'static,
@@ -495,7 +492,7 @@ cfg_async! {
         /// Makes an `std::io::error` exepector
         pub fn io<Gen, Fut>(generator: Gen) -> Self
         where
-            Gen: FnMut(Receiver<Message>) -> Fut,
+            Gen: FnMut(mpsc::Receiver<Message>) -> Fut,
             Gen: Send + 'static,
             Fut: Future<Output = std::io::Result<()>>,
             Fut: Send + 'static,

@@ -425,6 +425,8 @@ mod table {
 }
 
 mod visit {
+    use serial_test::serial;
+
     use crate::node::members::{
         MembersExt, ValueField,
         yaml::{int, string},
@@ -449,12 +451,14 @@ mod visit {
     }
 
     #[test]
+    #[serial]
     #[should_panic(expected = "member index 4 out of range")]
     fn visit_out_of_range_panics_with_the_index() {
         Eth::new().visit(4, &mut |_| {});
     }
 
     #[test]
+    #[serial]
     #[should_panic(expected = "member index 99 out of range")]
     fn with_member_out_of_range_panics() {
         Acc::new().with_member(99, |_| ());
@@ -658,7 +662,7 @@ mod selecting {
     fn node_with_two_eth() -> (Arc<Node>, Ptr<Eth>, Ptr<Eth>) {
         let node = Node::unnamed();
         let a = node.add(Eth::new());
-        node.add(Acc::new());
+        let _ = node.add(Acc::new());
         let b = node.add(Eth::new());
         (node, a, b)
     }

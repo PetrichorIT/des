@@ -240,6 +240,12 @@ impl PartialEq<f64> for SimTime {
     }
 }
 
+impl PartialEq<Duration> for SimTime {
+    fn eq(&self, other: &Duration) -> bool {
+        self.0.eq(other)
+    }
+}
+
 // OPS
 
 impl Sub<Duration> for SimTime {

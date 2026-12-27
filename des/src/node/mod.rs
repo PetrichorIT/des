@@ -47,9 +47,7 @@ use std::{
 
 use des_sync_utils::RwLock;
 
-use crate::{
-    ObjectPath, message::Message, module::UnwindBehaviour, node::proc::Exec, world::World,
-};
+use crate::{ObjectPath, module::UnwindBehaviour, node::proc::Exec, world::World};
 
 mod api;
 mod lifecycle;
@@ -324,16 +322,7 @@ pub trait Object: Send + Sync + 'static {
     {
         None
     }
-
-    /// TODO: remove
-    fn receive_from(&self, msg: Message) {
-        let _ = msg;
-    }
 }
-
-// #--------- Attributes --------#
-
-// #------ Node -------#
 
 #[derive(Debug)]
 struct View {
@@ -390,7 +379,7 @@ impl Node {
     /// new
     #[must_use]
     pub fn new(path: ObjectPath) -> Arc<Self> {
-        Self::new_in(path, &World::get())
+        Self::new_in(path, &Arc::default()) // GET or Defautl
     }
 
     /// Creates a new node in the provided world

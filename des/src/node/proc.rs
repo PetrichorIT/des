@@ -339,9 +339,7 @@ impl Node {
         let _in = DrainGuard::enter();
         let mut work: VecDeque<_> = VecDeque::from([root]);
         while let Some(n) = work.pop_front() {
-            println!("[{}] drain::start", n.path());
             n.exec.drain_once();
-            println!("[{}] drain::end", n.path());
             for d in CTX.with(|c| c.deferred.take()) {
                 if !work.iter().any(|w| Arc::ptr_eq(w, &d)) {
                     work.push_back(d);

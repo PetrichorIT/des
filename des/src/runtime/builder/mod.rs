@@ -30,8 +30,8 @@ use crate::{
     ObjectPath, Sim,
     gate::{GateClusterRef, GateRef},
     module::{Cfg, ModuleRef, UnwindBehaviour},
+    net::{Channel, medium::Medium},
     node::{Node, NodePtr, Object, Ptr},
-    p2p::PointToPointDevice,
     processing::ProcessingStack,
     runtime::{
         IntoModuleTree, RunParameters, State, bench::Profiler, event::FutureEventSet,
@@ -333,39 +333,6 @@ impl<A> SimBuilder<A> {
         Spawner::new_at_buildtime(path.into(), self).gate("", gate)
     }
 
-    /// Creates a P2P gate on a already created module. Should such a gate already exist,
-    /// the already existing gate will be returned.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use des::prelude::*;
-    /// # struct SomeModule;
-    /// # impl Object for SomeModule {}
-    /// let mut sim = Sim::new(());
-    /// sim.xnode_simple("alice", SomeModule);
-    /// sim.xnode_simple("bob", SomeModule);
-    ///
-    /// let a = sim.xgate("alice", "in");
-    /// let b = sim.xgate("bob", "out");
-    ///
-    /// b.connect(&a);
-    ///
-    /// let _ = sim.build().run();
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// This function panic if no node exists at `path`.
-    pub fn xgate(&mut self, path: impl Into<ObjectPath>, gate: &str) -> Ptr<PointToPointDevice> {
-        let path = path.into();
-        let Some(node) = self.xget(&path) else {
-            panic!("cannot create gate '{path}.{gate}', because node '{path}' does not exist")
-        };
-
-        node.gate(gate).unwrap_or_else(|| node.create_gate(gate))
-    }
-
     /// Creates an abstrract gate on a already created module.
     ///
     /// The module will be defined `path` and the abstract gate will be in the namespace `gate`.
@@ -476,6 +443,15 @@ impl<A> SimBuilder<A> {
             .unwrap()
     }
 
+    /// Creates a channel
+    pub fn channel<M: Medium + Object>(
+        &mut self,
+        path: impl Into<ObjectPath>,
+        medium: M,
+    ) -> Channel<M> {
+        Channel::named(path.into(), medium, &self.world)
+    }
+
     /// Returns the contained `Sim`, ending the building phase.
     pub fn freeze(self) -> Sim<A> {
         self.build()
@@ -529,7 +505,6 @@ impl NodeBuilder {
     }
 
     /// Attaches a handler
-    #[must_use]
     pub fn attach<U: Object>(self, object: U) -> Self {
         self.node.add(object);
         self
@@ -537,7 +512,6 @@ impl NodeBuilder {
 
     /// Attaches a handler
     #[allow(clippy::needless_pass_by_value, clippy::return_self_not_must_use)]
-    #[must_use]
     pub fn attach_ptr<U>(self, object: &Ptr<U>) -> Self {
         self.node.merge(&object.node());
         self

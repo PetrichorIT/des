@@ -96,7 +96,6 @@ pub mod channel;
 pub mod gate;
 pub mod message;
 pub mod module;
-pub mod p2p;
 pub mod processing;
 pub mod signal;
 pub mod statistics;
@@ -104,6 +103,7 @@ pub mod topology;
 
 #[macro_use]
 pub mod node;
+pub mod net;
 pub mod world;
 
 pub use self::error::*;

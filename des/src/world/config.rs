@@ -5,7 +5,7 @@ use serde_norway::{Mapping, Value};
 
 use crate::{
     node::members::{config::ConfigError, yaml},
-    world::{PANIC_FAILED_LOCK, World},
+    world::World,
 };
 
 impl World {

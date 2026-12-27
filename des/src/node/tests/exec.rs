@@ -1,4 +1,5 @@
 //! Tests for the in-Node tokio executor of node9_framework.
+use serial_test::serial;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
@@ -26,8 +27,9 @@ impl Drop for DropFlag {
 
 struct Plain;
 object!(Plain);
-// ---- spawn / drain ----
+
 #[test]
+#[serial]
 fn spawn_runs_at_drain_not_before() {
     let n = Node::unnamed();
     let l = log();
@@ -45,6 +47,7 @@ fn spawn_runs_at_drain_not_before() {
 }
 
 #[test]
+#[serial]
 fn dispatch_drains_after_f() {
     let n = Node::unnamed();
     let l = log();
@@ -65,6 +68,7 @@ fn dispatch_returns_value() {
 }
 
 #[test]
+#[serial]
 fn ambient_spawn_in_dispatch_and_panics_outside() {
     let n = Node::unnamed();
     let ran = Arc::new(AtomicBool::new(false));
@@ -80,6 +84,7 @@ fn ambient_spawn_in_dispatch_and_panics_outside() {
 }
 
 #[test]
+#[serial]
 fn no_runtime_until_used() {
     let n = Node::unnamed();
     n.drain(); // no-op
@@ -88,6 +93,7 @@ fn no_runtime_until_used() {
 }
 
 #[test]
+#[serial]
 fn channel_wake_from_sync_handler_runs_after_dispatch() {
     let n = Node::unnamed();
     let l = log();
@@ -109,6 +115,7 @@ fn channel_wake_from_sync_handler_runs_after_dispatch() {
 }
 
 #[test]
+#[serial]
 fn wake_chain_completes_in_one_drain() {
     let n = Node::unnamed();
     let done = Arc::new(AtomicUsize::new(0));
@@ -133,6 +140,7 @@ fn wake_chain_completes_in_one_drain() {
 }
 
 #[test]
+#[serial]
 fn many_ready_tasks_one_drain() {
     let n = Node::unnamed();
     let c = Arc::new(AtomicUsize::new(0));
@@ -148,6 +156,7 @@ fn many_ready_tasks_one_drain() {
 }
 
 #[test]
+#[serial]
 fn yield_budget() {
     let n = Node::unnamed();
     let steps = Arc::new(AtomicUsize::new(0));
@@ -209,6 +218,7 @@ object!(Hooked { me }; {
 });
 
 #[test]
+#[serial]
 fn hooks_run_in_context_and_tasks_run_after() {
     let n = Node::unnamed();
     let l = log();
@@ -224,6 +234,7 @@ fn hooks_run_in_context_and_tasks_run_after() {
 }
 
 #[test]
+#[serial]
 fn spawn_after_end_is_closed() {
     let n = Node::unnamed();
     n.at_sim_start();
@@ -233,6 +244,7 @@ fn spawn_after_end_is_closed() {
 }
 
 #[test]
+#[serial]
 fn pending_tasks_dropped_at_end() {
     let n = Node::unnamed();
     let flag = Arc::new(AtomicBool::new(false));
@@ -250,6 +262,7 @@ fn pending_tasks_dropped_at_end() {
 }
 
 #[test]
+#[serial]
 fn end_task_runs_before_teardown() {
     let n = Node::unnamed();
     let l = log();
@@ -273,6 +286,7 @@ struct Svc {
 object!(Svc { me });
 
 #[test]
+#[serial]
 #[should_panic = "Me<Self> is uninitialized"]
 fn me_spawn_uninit() {
     let s = Svc {
@@ -283,6 +297,7 @@ fn me_spawn_uninit() {
 }
 
 #[test]
+#[serial]
 fn me_spawn_ok() {
     let s = Svc {
         me: Me::new(),
@@ -304,6 +319,7 @@ fn me_spawn_ok() {
 }
 
 #[test]
+#[serial]
 fn ptr_cycle_is_broken_by_sim_end() {
     let n = Node::unnamed();
     let p = n.add(Svc {
@@ -349,6 +365,7 @@ fn ptr_cycle_is_broken_by_sim_end() {
 
 // ---- cross-node / nesting ----
 #[test]
+#[serial]
 fn cross_node_dispatch_inside_task_is_deferred() {
     let a = Node::unnamed();
     let b = Node::unnamed();
@@ -371,6 +388,7 @@ fn cross_node_dispatch_inside_task_is_deferred() {
 }
 
 #[test]
+#[serial]
 fn ambient_spawn_inside_foreign_dispatch_lands_on_that_node() {
     // dispatch(b) inside a task of a: tokio::spawn in the closure goes to b's runtime
     let a = Node::unnamed();
@@ -389,6 +407,7 @@ fn ambient_spawn_inside_foreign_dispatch_lands_on_that_node() {
 }
 
 #[test]
+#[serial]
 fn nested_dispatch_drains_only_at_outermost() {
     let n = Node::unnamed();
     let l = log();
@@ -405,6 +424,7 @@ fn nested_dispatch_drains_only_at_outermost() {
 }
 
 #[test]
+#[serial]
 fn drain_inside_handler_is_deferred() {
     let n = Node::unnamed();
     let l = log();
@@ -421,6 +441,7 @@ fn drain_inside_handler_is_deferred() {
 }
 
 #[test]
+#[serial]
 fn ping_pong_between_nodes() {
     let a = Node::unnamed();
     let b = Node::unnamed();
@@ -462,6 +483,7 @@ fn ping_pong_between_nodes() {
 }
 
 #[test]
+#[serial]
 fn task_panic_is_surfaced_through_join_handle() {
     let n = Node::unnamed();
     let h = n.spawn(async { panic!("boom") }).unwrap();
@@ -476,6 +498,7 @@ fn task_panic_is_surfaced_through_join_handle() {
 
 // ---- merge / forwarding ----
 #[test]
+#[serial]
 fn merge_winner_may_have_runtime_loser_may_not() {
     let a = Node::new("a".into());
     let b = Node::unnamed();
@@ -501,6 +524,7 @@ fn merge_winner_may_have_runtime_loser_may_not() {
 }
 
 #[test]
+#[serial]
 fn merged_node_shares_the_runtime_for_sim_end() {
     let a = Node::new("a".into());
     let b = Node::unnamed();
@@ -512,6 +536,7 @@ fn merged_node_shares_the_runtime_for_sim_end() {
 
 // ---- threads ----
 #[test]
+#[serial]
 fn concurrent_drains_serialise() {
     let n = Node::unnamed();
     let c = Arc::new(AtomicUsize::new(0));
@@ -535,6 +560,7 @@ fn concurrent_drains_serialise() {
 }
 
 #[test]
+#[serial]
 fn spawn_from_inside_a_task_while_draining() {
     let n = Node::unnamed();
     let c = Arc::new(AtomicUsize::new(0));
@@ -563,6 +589,7 @@ impl Object for Ord1 {
     }
 }
 #[test]
+#[serial]
 fn start_once_end_reverse_only_started() {
     let n = Node::unnamed();
     let l = log();
@@ -577,6 +604,7 @@ fn start_once_end_reverse_only_started() {
 }
 
 #[test]
+#[serial]
 fn cost_and_memory_report() {
     fn rss() -> u64 {
         std::fs::read_to_string("/proc/self/statm")

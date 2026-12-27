@@ -18,8 +18,10 @@ mod atomic;
 mod mutex;
 mod rwlock;
 mod swaplock;
+mod take_once;
 
 pub use self::atomic::*;
 pub use self::mutex::*;
 pub use self::rwlock::*;
 pub use self::swaplock::*;
+pub use self::take_once::*;

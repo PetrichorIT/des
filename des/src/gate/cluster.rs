@@ -158,6 +158,8 @@ impl IntoGate for GateClusterRef {
 mod tests {
     use std::sync::Weak;
 
+    use serial_test::serial;
+
     use crate::{gate::GateKind, module::ModuleContext};
 
     use super::*;
@@ -222,6 +224,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     #[should_panic = "cannot declare abstract gate in existing namespace"]
     fn abstract_gate_panics_on_duplicate_key() {
         let owner = ModuleContext::new_root("root".into(), Weak::new());
@@ -230,6 +233,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     #[should_panic = "cannot declare abstract gate in existing namespace"]
     fn abstract_gate_panics_on_duplicate_key_from_normal_gates() {
         let owner = ModuleContext::new_root("root".into(), Weak::new());

@@ -3,16 +3,20 @@ use std::time::Duration;
 use des::{
     ErrorKind, Failure, Sim,
     module::UnwindBehaviour,
+    net::Receiver,
+    net::message::Message,
     node::{Object, current},
-    prelude::Message,
+    object,
     runtime::handlers::AsyncObjectHandler,
     time::sleep,
 };
 use serial_test::serial;
 
 struct PanicAtHandle;
-impl Object for PanicAtHandle {
-    fn receive_from(&self, _: Message) {
+object!(PanicAtHandle: Receiver);
+
+impl Receiver for PanicAtHandle {
+    fn receive(&self, _: Message) {
         panic!("Oh no");
     }
 }
@@ -24,7 +28,7 @@ fn catch_panic_at_handle_message() {
     let handler = sim.xnode_simple("alice", PanicAtHandle);
 
     let mut rt = sim.seeded(123).build();
-    rt.schedule_message_to(Message::default(), handler, 5.0.into());
+    rt.schedule_message_to(Message::default(), handler.cast().unwrap(), 5.0.into());
     let res = rt.run();
 
     assert!(res.error.is_some());
@@ -41,10 +45,9 @@ impl Object for PanicAtSimStart {
 #[test]
 fn catch_panic_at_sim_start() {
     let mut sim = Sim::new(());
-    let handler = sim.xnode_simple("alice", PanicAtSimStart);
+    let _handler = sim.xnode_simple("alice", PanicAtSimStart);
 
-    let mut rt = sim.seeded(123).build();
-    rt.schedule_message_to(Message::default(), handler, 5.0.into());
+    let rt = sim.seeded(123).build();
     let _ = rt.run();
 }
 
@@ -59,16 +62,17 @@ impl Object for PanicAtSimEnd {
 #[test]
 fn catch_panic_at_sim_end() {
     let mut sim = Sim::new(());
-    let handler = sim.xnode_simple("alice", PanicAtSimEnd);
+    let _handler = sim.xnode_simple("alice", PanicAtSimEnd);
 
-    let mut rt = sim.seeded(123).build();
-    rt.schedule_message_to(Message::default(), handler, 5.0.into());
+    let rt = sim.seeded(123).build();
     let _ = rt.run();
 }
 
 struct SimPanicAtHandle;
-impl Object for SimPanicAtHandle {
-    fn receive_from(&self, _: Message) {
+object!(SimPanicAtHandle: Receiver);
+
+impl Receiver for SimPanicAtHandle {
+    fn receive(&self, _: Message) {
         current().set_unwind_behaviour(UnwindBehaviour {
             on_panic_abort: true,
             ..Default::default()
@@ -84,7 +88,7 @@ fn unwind_sim_panic_at_handle_message() {
     let handler = sim.xnode_simple("alice", SimPanicAtHandle);
 
     let mut rt = sim.seeded(123).build();
-    rt.schedule_message_to(Message::default(), handler, 5.0.into());
+    rt.schedule_message_to(Message::default(), handler.cast().unwrap(), 5.0.into());
     let err = rt.run().error.unwrap();
     assert!(matches!(err[0].kind, ErrorKind::ModulePanic(_)));
 }
@@ -104,10 +108,9 @@ impl Object for SimPanicAtSimStart {
 #[test]
 fn unwind_sim_panic_at_sim_start() {
     let mut sim = Sim::new(());
-    let handler = sim.xnode_simple("alice", SimPanicAtSimStart);
+    let _handler = sim.xnode_simple("alice", SimPanicAtSimStart);
 
-    let mut rt = sim.seeded(123).build();
-    rt.schedule_message_to(Message::default(), handler, 5.0.into());
+    let rt = sim.seeded(123).build();
     let err = rt.run().error.unwrap();
     assert!(matches!(err[0].kind, ErrorKind::ModulePanic(_)));
 }
@@ -127,25 +130,26 @@ impl Object for SimPanicAtSimEnd {
 #[test]
 fn unwind_sim_panic_at_sim_end() {
     let mut sim = Sim::new(());
-    let handler = sim.xnode_simple("alice", SimPanicAtSimEnd);
+    let _handler = sim.xnode_simple("alice", SimPanicAtSimEnd);
 
-    let mut rt = sim.seeded(123).build();
-    rt.schedule_message_to(Message::default(), handler, 5.0.into());
+    let rt = sim.seeded(123).build();
     let err = rt.run().error.unwrap();
 
     assert!(matches!(err[0].kind, ErrorKind::ModulePanic(_)));
 }
 
 struct PanicWithUnwindAllways;
-impl Object for PanicWithUnwindAllways {
+object!(PanicWithUnwindAllways: Receiver; {
     fn at_sim_start(&self) {
         current().set_unwind_behaviour(UnwindBehaviour {
             on_panic_abort: true,
             ..UnwindBehaviour::default()
         });
     }
+});
 
-    fn receive_from(&self, _: Message) {
+impl Receiver for PanicWithUnwindAllways {
+    fn receive(&self, _: Message) {
         panic!("Oh no");
     }
 }
@@ -157,7 +161,7 @@ fn unwind_behaviour_unwind_always_panics() {
     let handler = sim.xnode_simple("alice", PanicWithUnwindAllways);
 
     let mut rt = sim.seeded(123).build();
-    rt.schedule_message_to(Message::default(), handler, 5.0.into());
+    rt.schedule_message_to(Message::default(), handler.cast().unwrap(), 5.0.into());
     let err = rt.run().error.unwrap();
     assert!(matches!(err[0].kind, ErrorKind::ModulePanic(_)));
 }

@@ -9,8 +9,9 @@ use std::{
 
 use des::{
     Sim,
-    message::Message,
-    node::{Object, current},
+    net::{Receiver, message::Message},
+    node::current,
+    object,
     runtime::handlers::AsyncObjectHandler,
     time::{self, MissedTickBehavior, SimTime},
 };
@@ -18,10 +19,7 @@ use des::{
 use des_sync_utils::Mutex;
 use serial_test::serial;
 use tokio::{
-    sync::{
-        Semaphore,
-        mpsc::{self, Receiver, Sender},
-    },
+    sync::{Semaphore, mpsc},
     task::JoinSet,
 };
 
@@ -40,8 +38,8 @@ fn quasai_sync_non_blocking() {
 
     let mut rt = sim.seeded(123).build();
 
-    let root = root.get_unique::<QuasaiSyncModule>().unwrap();
-    let other = other.get_unique::<QuasaiSyncModule>().unwrap();
+    let root = root.get_unique::<dyn Receiver>().unwrap();
+    let other = other.get_unique::<dyn Receiver>().unwrap();
 
     rt.schedule_message_to(Message::default().with_id(1), root.clone(), SimTime::ZERO);
     rt.schedule_message_to(Message::default().with_id(2), root, SimTime::ZERO);
@@ -60,9 +58,10 @@ fn quasai_sync_non_blocking() {
 struct QuasaiSyncModule {
     counter: AtomicUsize,
 }
+object!(QuasaiSyncModule: Receiver);
 
-impl Object for QuasaiSyncModule {
-    fn receive_from(&self, msg: Message) {
+impl Receiver for QuasaiSyncModule {
+    fn receive(&self, msg: Message) {
         println!("[{}] Received msg: {}", current().path(), msg.header.id);
         self.counter
             .fetch_add(msg.header.id as usize, Ordering::SeqCst);
@@ -84,7 +83,7 @@ fn worker_task() {
         })
         .finish();
 
-    let worker = node.get_unique::<WorkerTaskNode>().unwrap();
+    let worker = node.get_unique::<dyn Receiver>().unwrap();
     let mut rt = sim.build();
     rt.schedule_message_to(Message::default().with_id(2), worker.clone(), 1.0.into());
     rt.schedule_message_to(Message::default().with_id(3), worker.clone(), 2.0.into());
@@ -94,18 +93,25 @@ fn worker_task() {
     let result = rt.run();
     assert!(result.error.is_none());
     assert_eq!(result.time, 4.0);
-    assert_eq!(worker.cnt.load(Ordering::SeqCst), 2 + 3 + 4 + 5);
+    assert_eq!(
+        worker
+            .cast::<WorkerTaskNode>()
+            .unwrap()
+            .cnt
+            .load(Ordering::SeqCst),
+        2 + 3 + 4 + 5
+    );
 }
 
 struct WorkerTaskNode {
-    tx: Sender<Message>,
-    rx: RefCell<Option<Receiver<Message>>>,
+    tx: mpsc::Sender<Message>,
+    rx: RefCell<Option<mpsc::Receiver<Message>>>,
     cnt: Arc<AtomicUsize>,
 }
 
 unsafe impl Sync for WorkerTaskNode {}
 
-impl Object for WorkerTaskNode {
+object!(WorkerTaskNode: Receiver; {
     fn at_sim_start(&self) {
         let mut rx = self.rx.borrow_mut().take().unwrap();
         let cnt = self.cnt.clone();
@@ -115,8 +121,10 @@ impl Object for WorkerTaskNode {
             }
         });
     }
+});
 
-    fn receive_from(&self, msg: Message) {
+impl Receiver for WorkerTaskNode {
+    fn receive(&self, msg: Message) {
         self.tx.try_send(msg).unwrap();
     }
 }
@@ -134,7 +142,7 @@ fn mutiple_active_tasks() {
         .attach(MutipleTasksHandler::default())
         .finish();
 
-    let handler = root.get_unique::<MutipleTasksHandler>().unwrap();
+    let handler = root.get_unique::<dyn Receiver>().unwrap();
 
     let mut rt = sim.seeded(123).build();
 
@@ -160,13 +168,13 @@ fn mutiple_active_tasks() {
 #[derive(Default)]
 struct MutipleTasksHandler {
     handles: Mutex<JoinSet<()>>,
-    sender: OnceLock<Sender<Message>>,
+    sender: OnceLock<mpsc::Sender<Message>>,
     result: Arc<AtomicUsize>,
 }
 
 unsafe impl Sync for MutipleTasksHandler {}
 
-impl Object for MutipleTasksHandler {
+object!(MutipleTasksHandler: Receiver; {
     fn at_sim_start(&self) {
         let (txa, mut rxa) = mpsc::channel::<Message>(8);
         let (txb, mut rxb) = mpsc::channel(8);
@@ -221,8 +229,10 @@ impl Object for MutipleTasksHandler {
             );
         }
     }
+});
 
-    fn receive_from(&self, msg: Message) {
+impl Receiver for MutipleTasksHandler {
+    fn receive(&self, msg: Message) {
         self.sender.get().unwrap().try_send(msg).unwrap();
     }
 }
@@ -238,7 +248,7 @@ fn one_node_timers() {
     let mut sim = Sim::new(());
     let root = sim.xnode("root").attach(TimerSleepHandler).finish();
 
-    let handler = root.get_unique::<TimerSleepHandler>().unwrap();
+    let handler = root.get_unique::<dyn Receiver>().unwrap();
 
     let mut rt = sim.seeded(123).build();
 
@@ -261,9 +271,10 @@ fn one_node_timers() {
 }
 
 struct TimerSleepHandler;
+object!(TimerSleepHandler: Receiver);
 
-impl Object for TimerSleepHandler {
-    fn receive_from(&self, msg: Message) {
+impl Receiver for TimerSleepHandler {
+    fn receive(&self, msg: Message) {
         tokio::spawn(async move {
             tracing::debug!("recv msg: {msg}");
             let wait_time = msg.header.kind as u64;
@@ -292,7 +303,7 @@ fn one_module_delayed_recv() {
     let mut sim = Sim::new(());
     let root = sim.xnode("root").attach(TimerSleepHandler).finish();
 
-    let handler = root.get_unique::<TimerSleepHandler>().unwrap();
+    let handler = root.get_unique::<dyn Receiver>().unwrap();
 
     let mut rt = sim.seeded(123).build();
 
@@ -322,8 +333,8 @@ fn mutiple_module_delayed_recv() {
     let a = rt.xnode("a").attach(TimerSleepHandler).finish();
     let b = rt.xnode("b").attach(TimerSleepHandler).finish();
 
-    let gate_a = a.get_unique::<TimerSleepHandler>().unwrap();
-    let gate_b = b.get_unique::<TimerSleepHandler>().unwrap();
+    let gate_a = a.get_unique::<dyn Receiver>().unwrap();
+    let gate_b = b.get_unique::<dyn Receiver>().unwrap();
 
     let mut rt = rt.seeded(123).build();
 
@@ -370,8 +381,8 @@ fn semaphore_in_waiting_task() {
     let a = sim.xnode("a").attach(SemaphoreModule::default()).finish();
     let b = sim.xnode("b").attach(SemaphoreModule::default()).finish();
 
-    let gate_a = a.get_unique::<SemaphoreModule>().unwrap();
-    let gate_b = b.get_unique::<SemaphoreModule>().unwrap();
+    let gate_a = a.get_unique::<dyn Receiver>().unwrap();
+    let gate_b = b.get_unique::<dyn Receiver>().unwrap();
 
     let mut rt = sim.seeded(123).build();
 
@@ -418,13 +429,12 @@ impl Default for SemaphoreModule {
     fn default() -> Self {
         Self {
             semaphore: Arc::new(Semaphore::new(0)),
-
             result: Arc::new(AtomicBool::new(false)),
         }
     }
 }
 
-impl Object for SemaphoreModule {
+object!(SemaphoreModule: Receiver; {
     fn at_sim_start(&self) {
         let sem = self.semaphore.clone();
         let res = self.result.clone();
@@ -435,8 +445,10 @@ impl Object for SemaphoreModule {
             drop(premit)
         });
     }
+});
 
-    fn receive_from(&self, msg: Message) {
+impl Receiver for SemaphoreModule {
+    fn receive(&self, msg: Message) {
         self.semaphore.add_permits(msg.header.kind as usize);
     }
 }

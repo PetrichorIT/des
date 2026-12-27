@@ -1,4 +1,5 @@
 use serde_norway::Value;
+use serial_test::serial;
 
 use crate::{
     node::{
@@ -18,6 +19,7 @@ members!(Ethernet as "Ethernet" {
 });
 
 #[test]
+#[serial]
 fn members() -> Result<(), ConfigError> {
     let node = Node::unnamed();
     let eth = node.add(Ethernet {
