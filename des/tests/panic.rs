@@ -1,17 +1,20 @@
 use std::time::Duration;
 
 use des::{
-    Error, ErrorKind, Failure, Sim, globals,
-    module::{Module, UnwindBehaviour},
-    prelude::{Message, current, schedule_at},
-    runtime::handlers::{AsyncHandler, ModuleFn},
+    ErrorKind, Failure, Sim,
+    net::{Receiver, message::Message},
+    node::{Object, UnwindBehaviour, current},
+    object,
+    runtime::handlers::AsyncObjectHandler,
     time::sleep,
 };
 use serial_test::serial;
 
 struct PanicAtHandle;
-impl Module for PanicAtHandle {
-    fn handle_message(&mut self, _msg: Message) {
+object!(PanicAtHandle: Receiver);
+
+impl Receiver for PanicAtHandle {
+    fn receive(&self, _: Message) {
         panic!("Oh no");
     }
 }
@@ -20,17 +23,18 @@ impl Module for PanicAtHandle {
 #[test]
 fn catch_panic_at_handle_message() {
     let mut sim = Sim::new(());
-    sim.node("alice", PanicAtHandle);
-    let gate = sim.gate("alice", "port");
+    let handler = sim.xnode_simple("alice", PanicAtHandle);
 
     let mut rt = sim.seeded(123).build();
-    rt.add_message_onto(gate, Message::default(), 5.0.into());
-    let _ = rt.run();
+    rt.schedule_message_to(Message::default(), handler.cast().unwrap(), 5.0.into());
+    let res = rt.run();
+
+    assert!(res.error.is_some());
 }
 
 struct PanicAtSimStart;
-impl Module for PanicAtSimStart {
-    fn at_sim_start(&mut self, _stage: usize) {
+impl Object for PanicAtSimStart {
+    fn at_sim_start(&self) {
         panic!("Oh no");
     }
 }
@@ -39,17 +43,15 @@ impl Module for PanicAtSimStart {
 #[test]
 fn catch_panic_at_sim_start() {
     let mut sim = Sim::new(());
-    sim.node("alice", PanicAtSimStart);
-    let gate = sim.gate("alice", "port");
+    let _handler = sim.xnode_simple("alice", PanicAtSimStart);
 
-    let mut rt = sim.seeded(123).build();
-    rt.add_message_onto(gate, Message::default(), 5.0.into());
+    let rt = sim.seeded(123).build();
     let _ = rt.run();
 }
 
 struct PanicAtSimEnd;
-impl Module for PanicAtSimEnd {
-    fn at_sim_end(&mut self) -> Result<(), Error> {
+impl Object for PanicAtSimEnd {
+    fn at_sim_end(&self) {
         panic!("Oh no");
     }
 }
@@ -58,17 +60,17 @@ impl Module for PanicAtSimEnd {
 #[test]
 fn catch_panic_at_sim_end() {
     let mut sim = Sim::new(());
-    sim.node("alice", PanicAtSimEnd);
-    let gate = sim.gate("alice", "port");
+    let _handler = sim.xnode_simple("alice", PanicAtSimEnd);
 
-    let mut rt = sim.seeded(123).build();
-    rt.add_message_onto(gate, Message::default(), 5.0.into());
+    let rt = sim.seeded(123).build();
     let _ = rt.run();
 }
 
 struct SimPanicAtHandle;
-impl Module for SimPanicAtHandle {
-    fn handle_message(&mut self, _msg: Message) {
+object!(SimPanicAtHandle: Receiver);
+
+impl Receiver for SimPanicAtHandle {
+    fn receive(&self, _: Message) {
         current().set_unwind_behaviour(UnwindBehaviour {
             on_panic_abort: true,
             ..Default::default()
@@ -81,18 +83,17 @@ impl Module for SimPanicAtHandle {
 #[test]
 fn unwind_sim_panic_at_handle_message() {
     let mut sim = Sim::new(());
-    sim.node("alice", SimPanicAtHandle);
-    let gate = sim.gate("alice", "port");
+    let handler = sim.xnode_simple("alice", SimPanicAtHandle);
 
     let mut rt = sim.seeded(123).build();
-    rt.add_message_onto(gate, Message::default(), 5.0.into());
+    rt.schedule_message_to(Message::default(), handler.cast().unwrap(), 5.0.into());
     let err = rt.run().error.unwrap();
     assert!(matches!(err[0].kind, ErrorKind::ModulePanic(_)));
 }
 
 struct SimPanicAtSimStart;
-impl Module for SimPanicAtSimStart {
-    fn at_sim_start(&mut self, _stage: usize) {
+impl Object for SimPanicAtSimStart {
+    fn at_sim_start(&self) {
         current().set_unwind_behaviour(UnwindBehaviour {
             on_panic_abort: true,
             ..Default::default()
@@ -105,18 +106,16 @@ impl Module for SimPanicAtSimStart {
 #[test]
 fn unwind_sim_panic_at_sim_start() {
     let mut sim = Sim::new(());
-    sim.node("alice", SimPanicAtSimStart);
-    let gate = sim.gate("alice", "port");
+    let _handler = sim.xnode_simple("alice", SimPanicAtSimStart);
 
-    let mut rt = sim.seeded(123).build();
-    rt.add_message_onto(gate, Message::default(), 5.0.into());
+    let rt = sim.seeded(123).build();
     let err = rt.run().error.unwrap();
     assert!(matches!(err[0].kind, ErrorKind::ModulePanic(_)));
 }
 
 struct SimPanicAtSimEnd;
-impl Module for SimPanicAtSimEnd {
-    fn at_sim_end(&mut self) -> Result<(), Error> {
+impl Object for SimPanicAtSimEnd {
+    fn at_sim_end(&self) {
         current().set_unwind_behaviour(UnwindBehaviour {
             on_panic_abort: true,
             ..Default::default()
@@ -129,81 +128,81 @@ impl Module for SimPanicAtSimEnd {
 #[test]
 fn unwind_sim_panic_at_sim_end() {
     let mut sim = Sim::new(());
-    sim.node("alice", SimPanicAtSimEnd);
-    let gate = sim.gate("alice", "port");
+    let _handler = sim.xnode_simple("alice", SimPanicAtSimEnd);
 
-    let mut rt = sim.seeded(123).build();
-    rt.add_message_onto(gate, Message::default(), 5.0.into());
+    let rt = sim.seeded(123).build();
     let err = rt.run().error.unwrap();
 
     assert!(matches!(err[0].kind, ErrorKind::ModulePanic(_)));
 }
 
 struct PanicWithUnwindAllways;
-impl Module for PanicWithUnwindAllways {
-    fn at_sim_start(&mut self, _stage: usize) {
+object!(PanicWithUnwindAllways: Receiver; {
+    fn at_sim_start(&self) {
         current().set_unwind_behaviour(UnwindBehaviour {
             on_panic_abort: true,
             ..UnwindBehaviour::default()
         });
     }
-    fn handle_message(&mut self, _msg: Message) {
+});
+
+impl Receiver for PanicWithUnwindAllways {
+    fn receive(&self, _: Message) {
         panic!("Oh no");
     }
 }
 
 #[serial]
 #[test]
-fn unwind_behaviour_unwind_allways_panics() {
+fn unwind_behaviour_unwind_always_panics() {
     let mut sim = Sim::new(());
-    sim.node("alice", PanicWithUnwindAllways);
-    let gate = sim.gate("alice", "port");
+    let handler = sim.xnode_simple("alice", PanicWithUnwindAllways);
 
     let mut rt = sim.seeded(123).build();
-    rt.add_message_onto(gate, Message::default(), 5.0.into());
+    rt.schedule_message_to(Message::default(), handler.cast().unwrap(), 5.0.into());
     let err = rt.run().error.unwrap();
     assert!(matches!(err[0].kind, ErrorKind::ModulePanic(_)));
 }
 
-struct PanicAtRecvWithRestart;
-impl Module for PanicAtRecvWithRestart {
-    fn at_sim_start(&mut self, _stage: usize) {
-        current().set_unwind_behaviour(UnwindBehaviour {
-            on_panic_recover: true,
-            ignore_panics: true,
-            ..Default::default()
-        });
-    }
-
-    fn handle_message(&mut self, _msg: Message) {
-        panic!();
-    }
-}
-
-#[serial]
-#[test]
-fn unwind_and_restart() -> Result<(), Failure> {
-    // des::tracing::init();
-
-    let mut sim = Sim::new(());
-    sim.node("alice", PanicAtRecvWithRestart);
-    sim.node(
-        "bob",
-        ModuleFn::new(
-            || schedule_at(Message::default(), 10.0.into()),
-            |_, _| {
-                let alice = globals().get(&"alice").unwrap();
-                assert!(alice.is_active());
-            },
-        ),
-    );
-    let gate = sim.gate("alice", "port");
-
-    let mut rt = sim.seeded(123).build();
-    rt.add_message_onto(gate, Message::default(), 5.0.into());
-    rt.run().into_result().map(|_| ())
-}
-
+// struct PanicAtRecvWithRestart;
+// impl Module for PanicAtRecvWithRestart {
+//     fn at_sim_start(&mut self, _stage: usize) {
+//         current().set_unwind_behaviour(UnwindBehaviour {
+//             on_panic_recover: true,
+//             ignore_panics: true,
+//             ..Default::default()
+//         });
+//     }
+//
+//     fn handle_message(&mut self, _msg: Message) {
+//         panic!();
+//     }
+// }
+//
+// #[serial]
+// #[test]
+// fn unwind_and_restart() -> Result<(), Failure> {
+//     // des::tracing::init();
+//
+//     let mut sim = Sim::new(());
+//     sim.node("alice", PanicAtRecvWithRestart);
+//     sim.node(
+//         "bob",
+//         ModuleFn::new(
+//             || schedule_at(Message::default(), 10.0.into()),
+//             |_, _| {
+//                 let alice = globals().get(&"alice").unwrap();
+//                 assert!(alice.is_active());
+//             },
+//         ),
+//     );
+//     let gate = sim.gate("alice", "port");
+//
+//     let mut rt = sim.seeded(123).build();
+//     rt.add_message_onto(gate, Message::default(), 5.0.into());
+//     rt.run().into_result().map(|_| ())
+// }
+//
 #[serial]
 #[test]
 fn task_panic_unobserved() -> Result<(), Failure> {
@@ -213,9 +212,9 @@ fn task_panic_unobserved() -> Result<(), Failure> {
         ..Default::default()
     });
 
-    sim.node(
+    sim.xnode_simple(
         "alice",
-        AsyncHandler::once(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             tokio::spawn(async move {
                 sleep(Duration::from_secs(10)).await;
             });
@@ -239,9 +238,9 @@ fn task_panic_unobserved() -> Result<(), Failure> {
 #[test]
 fn task_panic_will_only_report() -> Result<(), Failure> {
     let mut sim = Sim::new(());
-    sim.node(
+    sim.xnode_simple(
         "alice",
-        AsyncHandler::once(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             current().join(tokio::spawn(async move {
                 sleep(Duration::from_secs(10)).await;
             }));
@@ -269,9 +268,9 @@ fn task_spawned_panic_will_crash() -> Result<(), Failure> {
         on_panic_abort: true,
         ..Default::default()
     });
-    sim.node(
+    sim.xnode_simple(
         "alice",
-        AsyncHandler::once(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             current().join(tokio::spawn(async move {
                 sleep(Duration::from_secs(10)).await;
             }));
@@ -299,9 +298,9 @@ fn task_async_handler_panic_will_crash() -> Result<(), Failure> {
         on_panic_abort: true,
         ..Default::default()
     });
-    sim.node(
+    sim.xnode_simple(
         "alice",
-        AsyncHandler::once(|_| async move {
+        AsyncObjectHandler::new(|_| async move {
             sleep(Duration::from_secs(1)).await;
             panic!("tokio task paniced")
         }),

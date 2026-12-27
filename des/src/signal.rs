@@ -3,7 +3,7 @@
 use std::{cell::RefCell, collections::HashSet, sync::Arc};
 
 use crate::{
-    message::Body,
+    net::message::Body,
     node::{Node, NodePtr, Object},
     time::SimTime,
 };
@@ -55,7 +55,7 @@ impl Node {
 
         let mut path = self.path();
         while let Some(parent) = path.parent()
-            && let Some(node) = self.world().node(parent.as_ref())
+            && let Some(node) = self.world().get(parent.as_ref())
         {
             if let Some(subs) = node.get_unique::<SignalSubscriptions>()
                 && subs.signals.borrow().contains(&signal.code)

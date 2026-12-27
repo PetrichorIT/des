@@ -21,37 +21,24 @@
 
 #[cfg(feature = "cqueue")]
 use std::time::Duration;
-use std::{fmt, fs, io, ops::Deref, path::Path, sync::Arc};
+use std::{fmt, ops::Deref, sync::Arc};
 
 use rand::{RngCore, SeedableRng, rngs::StdRng};
-use serde_norway::{Value, from_str};
 
 use crate::{
     ObjectPath, Sim,
-    gate::{GateClusterRef, GateRef},
-    module::{Cfg, ModuleRef, UnwindBehaviour},
     net::{Channel, medium::Medium},
-    node::{Node, NodePtr, Object, Ptr},
-    processing::ProcessingStack,
+    node::{Node, NodePtr, Object, Ptr, UnwindBehaviour},
     runtime::{
-        IntoModuleTree, RunParameters, State, bench::Profiler, event::FutureEventSet,
-        limit::RuntimeLimit, set_rng,
+        RunParameters, State, bench::Profiler, event::FutureEventSet, limit::RuntimeLimit, set_rng,
     },
     time::SimTime,
     world::World,
 };
 
-mod cfg;
-mod globals;
 mod guard;
-mod spawner;
 
-pub(crate) use self::cfg::SimConfiguration;
-pub(crate) use self::globals::ModuleRoots;
 pub(crate) use self::guard::SimGuard;
-
-pub use self::globals::Globals;
-pub use self::spawner::{Spawner, SpawnerKind};
 
 /// A builder wrapping a `Sim` object.
 ///
@@ -72,8 +59,6 @@ pub struct SimBuilder<A> {
     pub(super) cqueue_bucket_timespan: Duration,
 
     app: A,
-    cfg: SimConfiguration,
-    globals: Arc<Globals>,
     world: Arc<World>,
 }
 
@@ -94,12 +79,6 @@ impl<A> SimBuilder<A> {
             cqueue_bucket_timespan: Duration::from_secs_f64(0.0025),
 
             app,
-            cfg: SimConfiguration {
-                stack: Arc::new(ProcessingStack::default),
-                default_unwind_behavior: UnwindBehaviour::default(),
-            },
-
-            globals: Arc::default(),
             world: Arc::default(),
         }
     }
@@ -167,7 +146,6 @@ impl<A> SimBuilder<A> {
 
         Sim {
             error: Vec::new(),
-            globals: self.globals,
             world: self.world,
             inner: self.app,
             param: RunParameters {
@@ -186,36 +164,13 @@ impl<A> SimBuilder<A> {
 
 impl<A> SimBuilder<A> {
     /// Retrieves the globals for the simulation.
-    pub fn globals(&self) -> Arc<Globals> {
-        self.globals.clone()
-    }
-
-    /// Retrieves a node.
-    pub fn get(&self, path: impl AsRef<str>) -> Option<ModuleRef> {
-        self.globals.get(path)
+    pub fn world(&self) -> Arc<World> {
+        self.world.clone()
     }
 
     /// Retrieves a node.
     pub fn xget(&self, path: impl AsRef<str>) -> Option<NodePtr> {
-        self.globals.xget(path)
-    }
-
-    /// Sets the default processing stack for the simulation.
-    ///
-    /// Note that this will only affect calls of `node` after
-    /// this function was called.
-    pub fn set_stack<T: Into<ProcessingStack>>(&mut self, stack: impl Fn() -> T + 'static) {
-        let boxed: Arc<dyn Fn() -> ProcessingStack + 'static> = Arc::new(move || stack().into());
-        self.cfg.stack = boxed;
-    }
-
-    /// Sets the default processing stack for the simulation.
-    ///
-    /// Note that this will only affect calls of `node` after
-    /// this function was called.
-    pub fn with_stack<T: Into<ProcessingStack>>(mut self, stack: impl Fn() -> T + 'static) -> Self {
-        self.set_stack(stack);
-        self
+        self.world.get(path.as_ref())
     }
 
     /// Sets the default unwind behavior for the simulation.
@@ -232,198 +187,7 @@ impl<A> SimBuilder<A> {
     /// Note that this will only affect calls of `node` after
     /// this function was called.
     pub fn set_default_unwind_behavior(&mut self, behavior: UnwindBehaviour) {
-        self.cfg.default_unwind_behavior = behavior;
-    }
-
-    /// Includes raw parameter defintions in the simulation.
-    ///
-    /// If a parsing error is encountered, it will be silently
-    /// ignored. Only successful parses will be applied to the
-    /// module parameters.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use des::prelude::*;
-    /// # use des::runtime::handlers::ModuleFn;
-    /// use std::net::IpAddr;
-    ///
-    /// let mut sim = Sim::new(());
-    /// sim.include_cfg("alice.addr: 198.2.1.45\nalice.role: host");
-    /// sim.node("alice", ModuleFn::new(
-    ///     || {
-    ///         let addr = current().prop::<Option<Ipv4Addr>>("addr").unwrap().get().unwrap();
-    ///         let role = current().prop::<String>("role").unwrap().get();
-    ///     },
-    ///     |_, _| {}
-    /// ));
-    /// /*
-    ///     Note that the order of the previous operations does not matter,
-    ///     since the setup code will only be executed when the simulation
-    ///     is startin, so on `Runtime::run`.
-    /// */
-    ///
-    /// let _ = sim.build().run();
-    /// ```
-    pub fn include_cfg(&mut self, raw: &str) {
-        if let Ok(value) = from_str::<Value>(raw) {
-            let cfg = Cfg::new(value);
-
-            // update config of already existing modules
-            self.globals.with(|mods| {
-                for module in mods.nodes() {
-                    cfg.capture_for(
-                        &module.path.as_str().split('.').collect::<Vec<_>>(),
-                        &mut module.props.write(),
-                    );
-                }
-            });
-
-            self.globals.add_cfg(cfg);
-        }
-    }
-
-    /// See [`SimBuilder::include_cfg`]
-    pub fn with_cfg(mut self, raw: &str) -> Self {
-        self.include_cfg(raw);
-        self
-    }
-
-    /// Tries to read and include parameters from a file into the simulation.
-    ///
-    /// See [`SimBuilder::include_cfg`] for more infomation.
-    ///
-    /// # Errors
-    ///
-    /// This function may fail if the reading from a file fails.
-    pub fn include_cfg_file(&mut self, path: impl AsRef<Path>) -> io::Result<()> {
-        self.include_cfg(&fs::read_to_string(path)?);
-        Ok(())
-    }
-
-    /// Creates a gate on a already created module.
-    ///
-    /// The module will be defined `path` and the gate will be named `gate`.
-    /// Should such a gate allready exist, the allready existing gate will be
-    /// returned.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use des::prelude::*;
-    /// # struct SomeModule;
-    /// # impl Module for SomeModule {}
-    /// let mut sim = Sim::new(());
-    /// sim.node("alice", SomeModule);
-    /// sim.node("bob", SomeModule);
-    ///
-    /// let a = sim.gate("alice", "in");
-    /// let b = sim.gate("bob", "out");
-    ///
-    /// b.connect(a);
-    ///
-    /// let _ = sim.build().run();
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// This function panic if no module exists at `path`.
-    #[track_caller]
-    pub fn gate(&mut self, path: impl Into<ObjectPath>, gate: &str) -> GateRef {
-        Spawner::new_at_buildtime(path.into(), self).gate("", gate)
-    }
-
-    /// Creates an abstrract gate on a already created module.
-    ///
-    /// The module will be defined `path` and the abstract gate will be in the namespace `gate`.
-    /// Should the namespace already exist (defined as abstract), a reference to the
-    /// existing abstract gate will be returned.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use des::prelude::*;
-    /// # struct SomeModule;
-    /// # impl Module for SomeModule {}
-    /// let mut sim = Sim::new(());
-    /// sim.node("alice", SomeModule);
-    /// sim.node("bob", SomeModule);
-    ///
-    /// let a = sim.gate_cluster("alice", "in");
-    /// let b = sim.gate_cluster("bob", "out");
-    ///
-    /// b.connect(a);
-    ///
-    /// let _ = sim.build().run();
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// This function panic if node modules exists at `path`.
-    #[track_caller]
-    pub fn gate_cluster(&mut self, path: impl Into<ObjectPath>, name: &str) -> GateClusterRef {
-        Spawner::new_at_buildtime(path.into(), self).gate_cluster("", name)
-    }
-
-    /// Creates a clust of gate gate on a allready created module.
-    ///
-    /// The module will be defined `path` and the gate cluster will be named `gate`.
-    /// Should such a gate cluster allready exist, the allready existing gate will be
-    /// returned.
-    ///
-    /// # Panics
-    ///
-    /// This function panics if either, not module exists at `path`, or
-    /// some parts of the gate cluster allready exist, but others do not.
-    #[track_caller]
-    pub fn gates(&mut self, path: impl Into<ObjectPath>, gate: &str, size: usize) -> Vec<GateRef> {
-        Spawner::new_at_buildtime(path.into(), self).gates("", gate, size)
-    }
-
-    /// Creates a new module block within the simulation.
-    ///
-    /// A "node" is a block of modules at a given `path`. This may include:
-    /// - no modules at all
-    /// - just one module exactly at the given `path`
-    /// - multiple modules, one at `path`, the others as direct or indirect children of this root module.
-    ///
-    /// The provided parameter `module_block` must be some type that implements the trait `ModuleBlock`.
-    /// This trait can be used to create all components of the required block, within the local scope
-    /// defined by `path`. Modules themself also implement `ModuleBlock` so modules themselfs can be
-    /// build into a block of size 1.
-    ///
-    /// Custom implementations of `ModuleBlock` can not only create modules based
-    /// on config data, but also gates and connections between these modules. Note
-    /// that `ModuleBlock::build` is confined to the scope defined by `path`, since
-    /// it uses a [`Spawner`] builder.
-    ///
-    /// See [`Spawner`] for more information.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use des::prelude::*;
-    /// struct MyModule {
-    ///     state: i32,
-    /// }
-    /// impl Module for MyModule {
-    ///     fn handle_message(&mut self, msg: Message) {
-    ///         /* Do something */
-    ///     }
-    /// }
-    ///
-    /// let mut sim = Sim::new(());
-    /// sim.node("alice", MyModule { state: 42 });
-    ///
-    /// let _ = sim.build().run();
-    /// ```
-    pub fn node<M: IntoModuleTree>(
-        &mut self,
-        path: impl Into<ObjectPath>,
-        module_block: M,
-    ) -> M::Ret {
-        let scoped = Spawner::new_at_buildtime(path.into(), self);
-        module_block.build(scoped)
+        self.world.set_default_unwind_behavior(behavior);
     }
 
     /// XNODE
@@ -459,10 +223,9 @@ impl<A> SimBuilder<A> {
 }
 
 impl<A> Deref for SimBuilder<A> {
-    type Target = Globals;
-
+    type Target = World;
     fn deref(&self) -> &Self::Target {
-        &self.globals
+        &self.world
     }
 }
 
@@ -496,10 +259,9 @@ impl NodeBuilder {
             );
         }
 
-        node.set_unwind_behaviour(builder.cfg.default_unwind_behavior);
+        node.set_unwind_behaviour(builder.world.default_unwind_behavior());
 
         node.world().add(node.clone());
-        builder.globals.add_xnode(node.clone());
 
         NodeBuilder { node }
     }

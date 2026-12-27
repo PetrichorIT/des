@@ -47,7 +47,7 @@ use std::{
 
 use des_sync_utils::RwLock;
 
-use crate::{ObjectPath, module::UnwindBehaviour, node::proc::Exec, world::World};
+use crate::{ObjectPath, node::proc::Exec, world::World};
 
 mod api;
 mod lifecycle;
@@ -602,4 +602,43 @@ impl Node {
             agg.ptr(v)
         })
     }
+}
+
+/// A config that defines a nodes behaviour on startup, shutdown or panic.
+///
+/// The lifecycle of a node is defined as follows:
+/// 1. A node is created (potentially from non-sim context)
+/// 2. A node is started (`at_sim_start`)
+/// 3. A node runs.
+/// 4. The software panics (shutdown/restart is also treated as a panic???)
+///  1. Node is either restarted or dropped
+///  2. Children are droped if flag is set
+///  3. Parent is informed
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct UnwindBehaviour {
+    /// Indicates whether the simulation should be aborted if a panic occurs. If set to `false`
+    /// the panic will be reported as an error but the simulation will continue.
+    pub on_panic_abort: bool,
+    /// Indicates whether a node should be restarted if it panicked. Only applicable
+    /// if `on_panic_abort` is `false`. If set to `true`, panics will not be reported as errors
+    pub on_panic_recover: bool,
+    /// Indicates whether async tasks should be excluded from panic handling. If set to `false`
+    /// async panics will be treated identically to sync panics.
+    pub ignore_panics: bool,
+}
+
+impl UnwindBehaviour {
+    /// The default behaviour of a subprocess node.
+    ///
+    /// Failures will not be recorded & restarts not attempted.
+    /// Submodules will be dropped in upon panic.
+    ///
+    /// Handeling the failure is the resposiblity of the managing node
+    /// (aka the 'parent' process).
+    pub const SUBPROCESS: UnwindBehaviour = UnwindBehaviour {
+        on_panic_abort: false,
+        on_panic_recover: false,
+        ignore_panics: true,
+    };
 }

@@ -1,5 +1,5 @@
 #![cfg(feature = "macros")]
-use des::{module::Module, prelude::*};
+use des::prelude::*;
 use std::sync::atomic::AtomicUsize;
 
 struct Main;
@@ -7,8 +7,8 @@ struct Main;
 static A: AtomicUsize = AtomicUsize::new(0);
 static B: AtomicUsize = AtomicUsize::new(0);
 
-impl Module for Main {
-    fn at_sim_start(&mut self, _: usize) {
+impl Object for Main {
+    fn at_sim_start(&self) {
         tokio::spawn(async {
             tokio::select! {
                 // Note that this test may change its result, if another call to the RNG
@@ -31,11 +31,11 @@ fn deterministic_branching() {
     // check multiple iterations
     for _ in 0..100 {
         let mut rt = Sim::new(());
-        rt.node("root", Main);
+        rt.xnode_simple("root", Main);
 
         let rt = rt.seeded(123).build();
         let v = rt.run();
-        assert!(matches!(v.assert_no_err().app.profiler.event_count, 1));
+        assert!(matches!(v.assert_no_err().app.profiler.event_count, 0));
     }
 
     let a = A.load(std::sync::atomic::Ordering::SeqCst);

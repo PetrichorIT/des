@@ -41,7 +41,6 @@ rand = { version = "0.9", features = ["std_rng"] }
 tracing = { version = "*" }
 tracing-subscriber = { version = "^0.3.20", features = ["env-filter"] }
 nu-ansi-term = "*"
-fxhash = "0.2"
 pin-project-lite = "0.2"
 
 # All other dependencies are optional

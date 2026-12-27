@@ -1,5 +1,6 @@
-use crate::module::module_ctx_drop;
 use std::sync::{Mutex, MutexGuard, TryLockError};
+
+use crate::world::World;
 
 static GUARD: Mutex<()> = Mutex::new(());
 
@@ -32,6 +33,6 @@ impl SimGuard {
 
 impl Drop for SimGuard {
     fn drop(&mut self) {
-        module_ctx_drop();
+        World::current().clear();
     }
 }

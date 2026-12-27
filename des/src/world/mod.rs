@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use crate::node::NodePtr;
+use crate::node::{NodePtr, UnwindBehaviour};
 
 pub mod config;
 
@@ -18,18 +18,35 @@ pub struct World {
     nodes: Mutex<Vec<NodePtr>>,
     dir: Mutex<Option<PathBuf>>,
     channel_id: AtomicU32,
+
+    default_unwind_behaviour: Mutex<UnwindBehaviour>,
 }
 
 static CURRENT: OnceLock<Arc<World>> = OnceLock::new();
 
 impl World {
     /// Retrieves the world instance.
-    pub fn get() -> Arc<World> {
+    pub fn current() -> Arc<World> {
         CURRENT.get_or_init(Arc::default).clone()
     }
 
     pub(crate) fn next_channel_id(&self) -> u32 {
         self.channel_id.fetch_add(1, Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_output_dir(&self, dir: PathBuf) {
+        *self.dir.lock().unwrap_or_else(PoisonError::into_inner) = Some(dir);
+    }
+
+    pub(crate) fn default_unwind_behavior(&self) -> UnwindBehaviour {
+        *self.default_unwind_behaviour.lock().unwrap()
+    }
+
+    pub(crate) fn set_default_unwind_behavior(&self, bh: UnwindBehaviour) {
+        *self
+            .default_unwind_behaviour
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = bh;
     }
 
     /// Indicates whether this world is the process wide world.
@@ -53,7 +70,7 @@ impl World {
             "unnamed nodes are not allowed in global scope"
         );
         assert!(
-            self.node(node.path().as_str()).is_none(),
+            self.get(node.path().as_str()).is_none(),
             "node under this name already exists"
         );
 
@@ -65,7 +82,7 @@ impl World {
 
     /// Retrieve the node based on a selector.
     #[must_use]
-    pub fn node(&self, node_name: &str) -> Option<NodePtr> {
+    pub fn get(&self, node_name: &str) -> Option<NodePtr> {
         self.nodes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -75,7 +92,7 @@ impl World {
     }
 
     /// Retrieves nodes based on a selector statement
-    pub fn nodes(&self, node_selector: &str) -> Vec<NodePtr> {
+    pub fn select(&self, node_selector: &str) -> Vec<NodePtr> {
         self.nodes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -83,6 +100,14 @@ impl World {
             .filter(|n| n.path() == node_selector) // TODO: allow for wildcards
             .cloned()
             .collect()
+    }
+
+    /// All nodes
+    pub fn nodes(&self) -> Vec<NodePtr> {
+        self.nodes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Clears the world state. Only use if multiple simulations should run in one process.

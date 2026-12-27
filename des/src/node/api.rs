@@ -7,9 +7,8 @@ use tokio::task::JoinHandle;
 
 use crate::{
     Error, ObjectPath,
-    module::UnwindBehaviour,
     net::{Receiver, message::Message},
-    node::{Node, Ptr},
+    node::{Node, Ptr, UnwindBehaviour},
     runtime::{EventExecutionContext, HandlerActivationEvent, NetEvents},
     time::SimTime,
 };
@@ -38,16 +37,7 @@ pub(crate) fn exec() -> EventExecutionContext {
 ///
 /// # Example
 ///
-/// ```
-/// # use des::prelude::*;
-///
-/// struct MyModule;
-/// impl Module for MyModule {
-///     fn handle_message(&mut self, msg: Message) {
-///         todo!();
-///     }
-/// }
-/// ```
+/// TODO
 ///
 /// # Panics
 ///

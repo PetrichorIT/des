@@ -80,7 +80,6 @@ pub mod prelude;
 pub mod time;
 
 pub mod tracing;
-pub(crate) use des_sync_utils as sync;
 
 cfg_macros! {
     pub use des_macros::*;
@@ -91,15 +90,7 @@ mod path;
 
 /// The simulation runtime.
 pub mod runtime;
-
-pub mod channel;
-pub mod gate;
-pub mod message;
-pub mod module;
-pub mod processing;
 pub mod signal;
-pub mod statistics;
-pub mod topology;
 
 #[macro_use]
 pub mod node;
@@ -108,6 +99,4 @@ pub mod world;
 
 pub use self::error::*;
 pub use self::path::*;
-pub use self::runtime::{
-    Sim, SimBuilder, fail, globals, random, report, rng, sample, schedule_event,
-};
+pub use self::runtime::{Sim, SimBuilder, random, rng, sample};

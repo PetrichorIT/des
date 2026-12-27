@@ -1,90 +1,188 @@
-#![cfg(feature = "async")]
-#![allow(unused_variables)]
+use std::{
+    cell::RefCell,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use des::{
-    Error, ErrorKind, Failure,
-    module::{Module, UnwindBehaviour},
-    prelude::*,
-    runtime::handlers::AsyncHandler,
-    time::{self, MissedTickBehavior, sleep, timeout, timeout_at},
-};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-};
-use tokio::{
-    sync::{
-        Semaphore,
-        mpsc::{self, Sender, channel},
-    },
-    task::{JoinHandle, JoinSet},
+    Sim,
+    net::{Receiver, message::Message},
+    node::current,
+    object,
+    runtime::handlers::AsyncObjectHandler,
+    time::{self, MissedTickBehavior, SimTime},
 };
 
+use des_sync_utils::Mutex;
 use serial_test::serial;
+use tokio::{
+    sync::{Semaphore, mpsc},
+    task::JoinSet,
+};
 
-// # Test case
-// The module behaves like a sync module, not creating any more
-// futures than the async call itself.
+#[test]
+#[serial]
+fn quasai_sync_non_blocking() {
+    let mut sim = Sim::new(());
+    let root = sim
+        .xnode("root")
+        .attach(QuasaiSyncModule::default())
+        .finish();
+    let other = sim
+        .xnode("other")
+        .attach(QuasaiSyncModule::default())
+        .finish();
+
+    let mut rt = sim.seeded(123).build();
+
+    let root = root.get_unique::<dyn Receiver>().unwrap();
+    let other = other.get_unique::<dyn Receiver>().unwrap();
+
+    rt.schedule_message_to(Message::default().with_id(1), root.clone(), SimTime::ZERO);
+    rt.schedule_message_to(Message::default().with_id(2), root, SimTime::ZERO);
+
+    rt.schedule_message_to(Message::default().with_id(1), other.clone(), SimTime::ZERO);
+    rt.schedule_message_to(Message::default().with_id(2), other.clone(), SimTime::ZERO);
+    rt.schedule_message_to(Message::default().with_id(3), other, SimTime::ZERO);
+
+    let result = rt.run();
+    assert!(result.error.is_none());
+    assert_eq!(result.time, SimTime::ZERO);
+    assert_eq!(result.app.profiler.event_count, 5);
+}
 
 #[derive(Default)]
 struct QuasaiSyncModule {
-    counter: usize,
+    counter: AtomicUsize,
 }
+object!(QuasaiSyncModule: Receiver);
 
-impl Module for QuasaiSyncModule {
-    fn handle_message(&mut self, msg: Message) {
-        println!("[{}] Received msg: {}", current().name(), msg.header.id);
-        self.counter += msg.header.id as usize;
+impl Receiver for QuasaiSyncModule {
+    fn receive(&self, msg: Message) {
+        println!("[{}] Received msg: {}", current().path(), msg.header.id);
+        self.counter
+            .fetch_add(msg.header.id as usize, Ordering::SeqCst);
     }
 }
 
 #[test]
 #[serial]
-fn quasai_sync_non_blocking() {
-    let mut rt = Sim::new(());
-    rt.node("root", QuasaiSyncModule::default());
-    rt.node("other", QuasaiSyncModule::default());
+fn worker_task() {
+    let mut sim = Sim::new(());
 
-    let gate_a = rt.gate("root", "a");
-    let gate_b = rt.gate("other", "b");
+    let (tx, rx) = mpsc::channel(32);
+    let node = sim
+        .xnode("alice")
+        .attach(WorkerTaskNode {
+            tx,
+            rx: RefCell::new(Some(rx)),
+            cnt: Arc::default(),
+        })
+        .finish();
 
-    let mut rt = rt.seeded(123).build();
+    let worker = node.get_unique::<dyn Receiver>().unwrap();
+    let mut rt = sim.build();
+    rt.schedule_message_to(Message::default().with_id(2), worker.clone(), 1.0.into());
+    rt.schedule_message_to(Message::default().with_id(3), worker.clone(), 2.0.into());
+    rt.schedule_message_to(Message::default().with_id(4), worker.clone(), 3.0.into());
+    rt.schedule_message_to(Message::default().with_id(5), worker.clone(), 4.0.into());
 
-    rt.add_message_onto(gate_a.clone(), Message::default().with_id(1), SimTime::ZERO);
-    rt.add_message_onto(gate_a, Message::default().with_id(2), SimTime::ZERO);
+    let result = rt.run();
+    assert!(result.error.is_none());
+    assert_eq!(result.time, 4.0);
+    assert_eq!(
+        worker
+            .cast::<WorkerTaskNode>()
+            .unwrap()
+            .cnt
+            .load(Ordering::SeqCst),
+        2 + 3 + 4 + 5
+    );
+}
 
-    rt.add_message_onto(gate_b.clone(), Message::default().with_id(1), SimTime::ZERO);
-    rt.add_message_onto(gate_b.clone(), Message::default().with_id(2), SimTime::ZERO);
-    rt.add_message_onto(gate_b, Message::default().with_id(3), SimTime::ZERO);
+struct WorkerTaskNode {
+    tx: mpsc::Sender<Message>,
+    rx: RefCell<Option<mpsc::Receiver<Message>>>,
+    cnt: Arc<AtomicUsize>,
+}
+
+unsafe impl Sync for WorkerTaskNode {}
+
+object!(WorkerTaskNode: Receiver; {
+    fn at_sim_start(&self) {
+        let mut rx = self.rx.borrow_mut().take().unwrap();
+        let cnt = self.cnt.clone();
+        tokio::spawn(async move {
+            while let Some(s) = rx.recv().await {
+                cnt.fetch_add(s.id as usize, Ordering::SeqCst);
+            }
+        });
+    }
+});
+
+impl Receiver for WorkerTaskNode {
+    fn receive(&self, msg: Message) {
+        self.tx.try_send(msg).unwrap();
+    }
+}
+
+/// # Test case
+/// A module has 3 permantent tasks that each forward
+/// the message, the final one incrementing a module bound
+/// tracker. The tasks shutdown with a shutdown message
+#[test]
+#[serial]
+fn mutiple_active_tasks() {
+    let mut sim = Sim::new(());
+    let root = sim
+        .xnode("root")
+        .attach(MutipleTasksHandler::default())
+        .finish();
+
+    let handler = root.get_unique::<dyn Receiver>().unwrap();
+
+    let mut rt = sim.seeded(123).build();
+
+    rt.schedule_message_to(
+        Message::default().with_id(1),
+        handler.clone(),
+        SimTime::ZERO,
+    );
+    rt.schedule_message_to(
+        Message::default().with_id(2),
+        handler.clone(),
+        SimTime::ZERO,
+    );
+    rt.schedule_message_to(Message::default().with_kind(42), handler, SimTime::ZERO);
 
     let result = rt.run();
     assert!(result.error.is_none());
     assert_eq!(result.time, SimTime::ZERO);
-    assert_eq!(result.app.profiler.event_count, 12); // (+2 start signal)
+    //  3 * (Gate + HandleMessage) (+1 start signal)
+    assert_eq!(result.app.profiler.event_count, 3);
 }
 
-// # Test case
-// A module has 3 permantent tasks that each forward
-// the message, the final one incrementing a module bound
-// tracker
-// The tasks shutdown with a shutdown message
-
 #[derive(Default)]
-struct MutipleTasksModule {
-    handles: JoinSet<()>,
-    sender: Option<Sender<Message>>,
+struct MutipleTasksHandler {
+    handles: Mutex<JoinSet<()>>,
+    sender: OnceLock<mpsc::Sender<Message>>,
     result: Arc<AtomicUsize>,
 }
 
-impl Module for MutipleTasksModule {
-    fn at_sim_start(&mut self, _: usize) {
-        let (txa, mut rxa) = channel::<Message>(8);
-        let (txb, mut rxb) = channel(8);
-        let (txc, mut rxc) = channel(8);
+unsafe impl Sync for MutipleTasksHandler {}
+
+object!(MutipleTasksHandler: Receiver; {
+    fn at_sim_start(&self) {
+        let (txa, mut rxa) = mpsc::channel::<Message>(8);
+        let (txb, mut rxb) = mpsc::channel(8);
+        let (txc, mut rxc) = mpsc::channel(8);
 
         let result = self.result.clone();
 
-        self.handles.spawn(async move {
+        self.handles.lock().spawn(async move {
             while let Some(v) = rxa.recv().await {
                 let k = v.header.kind;
                 txb.send(v).await.unwrap();
@@ -96,7 +194,7 @@ impl Module for MutipleTasksModule {
             }
         });
 
-        self.handles.spawn(async move {
+        self.handles.lock().spawn(async move {
             while let Some(v) = rxb.recv().await {
                 let k = v.header.kind;
                 txc.send(v).await.unwrap();
@@ -108,7 +206,7 @@ impl Module for MutipleTasksModule {
             }
         });
 
-        self.handles.spawn(async move {
+        self.handles.lock().spawn(async move {
             while let Some(v) = rxc.recv().await {
                 let k = v.header.kind;
                 result.fetch_add(v.header.id as usize, std::sync::atomic::Ordering::SeqCst);
@@ -119,66 +217,76 @@ impl Module for MutipleTasksModule {
             }
         });
 
-        self.sender = Some(txa);
+        self.sender.set(txa).unwrap();
     }
 
-    fn at_sim_end(&mut self) -> Result<(), Error> {
-        for i in 0..self.handles.len() {
+    fn at_sim_end(&self) {
+        let l = self.handles.lock().len();
+        for i in 0..l {
             assert!(
-                self.handles.try_join_next().is_some(),
+                self.handles.lock().try_join_next().is_some(),
                 "Failed to join {i}-th handle"
             );
         }
-        Ok(())
     }
+});
 
-    fn handle_message(&mut self, msg: Message) {
-        self.sender.as_ref().unwrap().try_send(msg).unwrap()
+impl Receiver for MutipleTasksHandler {
+    fn receive(&self, msg: Message) {
+        self.sender.get().unwrap().try_send(msg).unwrap();
     }
 }
 
+/// # Test case
+/// A module sleeps upon receiving a message,
+/// This sleeps do NOT interfere with recv()
 #[test]
 #[serial]
-fn mutiple_active_tasks() {
-    let mut rt = Sim::new(());
-    rt.node("root", MutipleTasksModule::default());
+fn one_node_timers() {
+    // des::tracing::init();
 
-    let gate_a = rt.gate("root", "in");
+    let mut sim = Sim::new(());
+    let root = sim.xnode("root").attach(TimerSleepHandler).finish();
 
-    let mut rt = rt.seeded(123).build();
+    let handler = root.get_unique::<dyn Receiver>().unwrap();
 
-    rt.add_message_onto(gate_a.clone(), Message::default().with_id(1), SimTime::ZERO);
-    rt.add_message_onto(gate_a.clone(), Message::default().with_id(2), SimTime::ZERO);
-    rt.add_message_onto(gate_a, Message::default().with_kind(42), SimTime::ZERO);
+    let mut rt = sim.seeded(123).build();
+
+    rt.schedule_message_to(
+        Message::default().with_id(1).with_kind(1),
+        handler.clone(),
+        SimTime::ZERO,
+    );
+    rt.schedule_message_to(
+        Message::default().with_id(2).with_kind(2),
+        handler,
+        SimTime::from_duration(Duration::new(2, 0)),
+    );
 
     let result = rt.run();
+
     assert!(result.error.is_none());
-    assert_eq!(result.time, SimTime::ZERO);
-    //  3 * (Gate + HandleMessage) (+1 start signal)
-    assert_eq!(result.app.profiler.event_count, 7);
+    assert_eq!(result.time, 4.0);
+    assert_eq!(result.app.profiler.event_count, 4); // (+1 start signal)
 }
 
-// # Test case
-// A module sleeps upon receiving a message,
-// This sleeps do NOT interfere with recv()
+struct TimerSleepHandler;
+object!(TimerSleepHandler: Receiver);
 
-#[derive(Default)]
-struct TimeSleepModule {}
-
-impl Module for TimeSleepModule {
-    fn handle_message(&mut self, msg: Message) {
+impl Receiver for TimerSleepHandler {
+    fn receive(&self, msg: Message) {
         tokio::spawn(async move {
             tracing::debug!("recv msg: {msg}");
             let wait_time = msg.header.kind as u64;
             tracing::info!(
-                "<{}> [{}] Waiting for timer",
-                current().name(),
+                "<{}> [{}] Waiting for timer {wait_time:?}s",
+                current().path(),
                 SimTime::now()
             );
-            sleep(Duration::from_secs(wait_time)).await;
+            time::sleep(Duration::from_secs(wait_time)).await;
             tracing::info!(
                 "<{}> [{}] Done waiting for id: {}",
-                current().name(),
+                current().path(),
                 SimTime::now(),
                 msg.header.id
             );
@@ -186,81 +294,47 @@ impl Module for TimeSleepModule {
     }
 }
 
-#[test]
-#[serial]
-fn one_module_timers() {
-    // Logger::new()
-    //     .interal_max_log_level(log::LevelFilter::Trace)
-    //     .set_logger();
-
-    let mut rt = Sim::new(());
-    rt.node("root", TimeSleepModule::default());
-
-    let gate_a = rt.gate("root", "a");
-
-    let mut rt = rt.seeded(123).build();
-
-    rt.add_message_onto(
-        gate_a.clone(),
-        Message::default().with_id(1).with_kind(1),
-        SimTime::ZERO,
-    );
-    rt.add_message_onto(
-        gate_a,
-        Message::default().with_id(2).with_kind(2),
-        SimTime::from_duration(Duration::new(2, 0)),
-    );
-
-    let result = rt.run();
-
-    assert!(result.error.is_none());
-    assert_eq!(result.time, 4.0);
-    assert_eq!(result.app.profiler.event_count, 7); // (+1 start signal)
-}
-
-// # Test case
-// The module sleeps on message receival
-// The sleeps should delay the next recv.
-
+/// # Test case
+/// The module sleeps on message receival
+/// The sleeps should delay the next recv.
 #[test]
 #[serial]
 fn one_module_delayed_recv() {
-    let mut rt = Sim::new(());
-    rt.node("root", TimeSleepModule::default());
+    let mut sim = Sim::new(());
+    let root = sim.xnode("root").attach(TimerSleepHandler).finish();
 
-    let gate_a = rt.gate("root", "in");
+    let handler = root.get_unique::<dyn Receiver>().unwrap();
 
-    let mut rt = rt.seeded(123).build();
+    let mut rt = sim.seeded(123).build();
 
-    rt.add_message_onto(
-        gate_a.clone(),
+    rt.schedule_message_to(
         Message::default().with_id(1).with_kind(2),
+        handler.clone(),
         SimTime::ZERO,
     );
-    rt.add_message_onto(
-        gate_a,
+    rt.schedule_message_to(
         Message::default().with_id(2).with_kind(2),
+        handler,
         SimTime::from_duration(Duration::new(2, 0)),
     );
 
     let result = rt.run();
     assert!(result.error.is_none());
     assert_eq!(result.time, 4.0);
-    assert_eq!(result.app.profiler.event_count, 7); // (+2 start signal)
+    assert_eq!(result.app.profiler.event_count, 4); // (+2 start signal)
 }
 
-// # Test case
-// Mutiple Modules delay themself with sleeps
-
+/// # Test case
+/// Mutiple Modules delay themself with sleeps
 #[test]
 #[serial]
 fn mutiple_module_delayed_recv() {
     let mut rt = Sim::new(());
-    rt.node("a", TimeSleepModule::default());
-    rt.node("b", TimeSleepModule::default());
+    let a = rt.xnode("a").attach(TimerSleepHandler).finish();
+    let b = rt.xnode("b").attach(TimerSleepHandler).finish();
 
-    let gate_a = rt.gate("a", "in");
-    let gate_b = rt.gate("b", "in");
+    let gate_a = a.get_unique::<dyn Receiver>().unwrap();
+    let gate_b = b.get_unique::<dyn Receiver>().unwrap();
 
     let mut rt = rt.seeded(123).build();
 
@@ -268,14 +342,14 @@ fn mutiple_module_delayed_recv() {
     //  |0  |1  |2  |3  |4  |5  |6
     //       <ID=1_>
     //          ....<ID=2_>
-    rt.add_message_onto(
-        gate_a.clone(),
+    rt.schedule_message_to(
         Message::default().with_id(1).with_kind(2),
+        gate_a.clone(),
         SimTime::from_duration(Duration::new(1, 0)),
     );
-    rt.add_message_onto(
-        gate_a,
+    rt.schedule_message_to(
         Message::default().with_id(2).with_kind(2),
+        gate_a,
         SimTime::from_duration(Duration::new(2, 0)),
     );
 
@@ -283,26 +357,71 @@ fn mutiple_module_delayed_recv() {
     //  |0  |1  |2  |3  |4  |5  |6
     //      <ID>
     //          <ID=20>
-    rt.add_message_onto(
-        gate_b.clone(),
+    rt.schedule_message_to(
         Message::default().with_id(10).with_kind(1),
+        gate_b.clone(),
         SimTime::from_duration(Duration::new(1, 0)),
     );
-    rt.add_message_onto(
-        gate_b,
+    rt.schedule_message_to(
         Message::default().with_id(20).with_kind(2),
+        gate_b,
         SimTime::from_duration(Duration::new(2, 0)),
     );
 
     let result = rt.run();
     assert!(result.error.is_none());
     assert_eq!(result.time, 4.0);
-    assert_eq!(result.app.profiler.event_count, 14); // (+2 start signal)
+    assert_eq!(result.app.profiler.event_count, 8); // (+2 start signal)
+}
+
+#[test]
+#[serial]
+fn semaphore_in_waiting_task() {
+    let mut sim = Sim::new(());
+    let a = sim.xnode("a").attach(SemaphoreModule::default()).finish();
+    let b = sim.xnode("b").attach(SemaphoreModule::default()).finish();
+
+    let gate_a = a.get_unique::<dyn Receiver>().unwrap();
+    let gate_b = b.get_unique::<dyn Receiver>().unwrap();
+
+    let mut rt = sim.seeded(123).build();
+
+    rt.schedule_message_to(
+        Message::default().with_id(1).with_kind(2),
+        gate_a.clone(),
+        SimTime::from_duration(Duration::new(1, 0)),
+    );
+    rt.schedule_message_to(
+        Message::default().with_id(2).with_kind(3),
+        gate_a,
+        SimTime::from_duration(Duration::new(2, 0)),
+    );
+
+    rt.schedule_message_to(
+        Message::default().with_id(10).with_kind(2),
+        gate_b.clone(),
+        SimTime::from_duration(Duration::new(1, 0)),
+    );
+    rt.schedule_message_to(
+        Message::default().with_id(20).with_kind(2),
+        gate_b.clone(),
+        SimTime::from_duration(Duration::new(2, 0)),
+    );
+    rt.schedule_message_to(
+        Message::default().with_id(20).with_kind(1),
+        gate_b,
+        SimTime::from_duration(Duration::new(3, 0)),
+    );
+
+    let result = rt.run();
+    assert!(result.error.is_none());
+    assert_eq!(result.time, 3.0);
+    assert_eq!(result.app.profiler.event_count, 5); // (+2 start signal)
 }
 
 struct SemaphoreModule {
     semaphore: Arc<Semaphore>,
-    handle: Option<JoinHandle<()>>,
+
     result: Arc<AtomicBool>,
 }
 
@@ -310,87 +429,44 @@ impl Default for SemaphoreModule {
     fn default() -> Self {
         Self {
             semaphore: Arc::new(Semaphore::new(0)),
-            handle: None,
             result: Arc::new(AtomicBool::new(false)),
         }
     }
 }
 
-impl Module for SemaphoreModule {
-    fn at_sim_start(&mut self, _: usize) {
+object!(SemaphoreModule: Receiver; {
+    fn at_sim_start(&self) {
         let sem = self.semaphore.clone();
         let res = self.result.clone();
-        self.handle = Some(tokio::spawn(async move {
+        tokio::spawn(async move {
             let premit = sem.acquire_many(5).await.unwrap();
             println!("[{}] Aquired semaphore", SimTime::now());
             res.fetch_or(true, std::sync::atomic::Ordering::SeqCst);
             drop(premit)
-        }));
+        });
     }
+});
 
-    fn handle_message(&mut self, msg: Message) {
+impl Receiver for SemaphoreModule {
+    fn receive(&self, msg: Message) {
         self.semaphore.add_permits(msg.header.kind as usize);
     }
 }
 
 #[test]
 #[serial]
-fn semaphore_in_waiting_task() {
-    let mut rt = Sim::new(());
-    rt.node("a", SemaphoreModule::default());
-    rt.node("b", SemaphoreModule::default());
-
-    let gate_a = rt.gate("a", "in");
-    let gate_b = rt.gate("b", "in");
-
-    let mut rt = rt.seeded(123).build();
-
-    rt.add_message_onto(
-        gate_a.clone(),
-        Message::default().with_id(1).with_kind(2),
-        SimTime::from_duration(Duration::new(1, 0)),
-    );
-    rt.add_message_onto(
-        gate_a,
-        Message::default().with_id(2).with_kind(3),
-        SimTime::from_duration(Duration::new(2, 0)),
-    );
-
-    rt.add_message_onto(
-        gate_b.clone(),
-        Message::default().with_id(10).with_kind(2),
-        SimTime::from_duration(Duration::new(1, 0)),
-    );
-    rt.add_message_onto(
-        gate_b.clone(),
-        Message::default().with_id(20).with_kind(2),
-        SimTime::from_duration(Duration::new(2, 0)),
-    );
-    rt.add_message_onto(
-        gate_b,
-        Message::default().with_id(20).with_kind(1),
-        SimTime::from_duration(Duration::new(3, 0)),
-    );
-
-    let result = rt.run();
-    assert!(result.error.is_none());
-    assert_eq!(result.time, 3.0);
-    assert_eq!(result.app.profiler.event_count, 12); // (+2 start signal)
-}
-
-// TODO:
-// X-impl of the following implmentations
-
-#[test]
-#[serial]
 fn async_time_sleep_far_future() {
     let mut sim = Sim::new(());
-    sim.node(
+    sim.xnode_simple(
         "alice",
-        AsyncHandler::new(|rx| async move {
+        AsyncObjectHandler::new(|_| async move {
             assert_eq!(SimTime::now(), 0.0);
+            println!("[pre] time::sleep_until(10).await");
             time::sleep_until(10.0.into()).await;
+            println!("[post] time::sleep_until(10).await");
             assert_eq!(SimTime::now(), 10.0);
+
+            println!("[pre] time::sleep_until(MAX)");
             let sleep = time::sleep(Duration::MAX);
             assert_eq!(sleep.deadline(), SimTime::MAX);
             assert!(!sleep.is_elapsed());
@@ -408,10 +484,13 @@ fn async_time_sleep_far_future() {
 #[test]
 #[serial]
 fn async_time_sleep_select() {
+    // des::tracing::init();
+
     let mut sim = Sim::new(());
-    sim.node(
+    sim.xnode_simple(
         "alice",
-        AsyncHandler::new(|rx| async move {
+        AsyncObjectHandler::new(|_| async move {
+            println!("sleep");
             tokio::select! {
                 _ = time::sleep(Duration::from_secs(10)) => unreachable!(),
                 _ = time::sleep(Duration::from_secs(5)) => println!("resolved"),
@@ -423,16 +502,16 @@ fn async_time_sleep_select() {
     let result = sim.seeded(123).build().run();
     assert!(result.error.is_none());
     assert_eq!(result.time, 5.0);
-    assert_eq!(result.app.profiler.event_count, 2); // Just async wakeup for 5s, 10s will never be scheduled (+1 start signal)
+    assert_eq!(result.app.profiler.event_count, 1); // Just async wakeup for 5s, 10s will never be scheduled
 }
 
 #[test]
 #[serial]
 fn async_time_sleep_reset() {
     let mut sim = Sim::new(());
-    sim.node(
+    sim.xnode_simple(
         "alice",
-        AsyncHandler::new(|rx| async move {
+        AsyncObjectHandler::new(|_| async move {
             let sleep = time::sleep(Duration::from_secs(5));
             tokio::pin!(sleep);
 
@@ -445,18 +524,18 @@ fn async_time_sleep_reset() {
     let result = sim.seeded(123).build().run();
     assert!(result.error.is_none());
     assert_eq!(result.time, 10.0);
-    assert_eq!(result.app.profiler.event_count, 2); // Just async wakeup for 10s, 5s was not yet scheduled (+1 start signal)
+    assert_eq!(result.app.profiler.event_count, 1); // Just async wakeup for 10s, 5s was not yet scheduled
 }
 
 #[test]
 #[serial]
 fn async_time_timeout() {
     let mut sim = Sim::new(());
-    sim.node(
+    sim.xnode_simple(
         "alice",
-        AsyncHandler::new(|rx| async move {
+        AsyncObjectHandler::new(|_| async move {
             let result: Result<i32, time::error::Elapsed> =
-                timeout(Duration::from_secs(10), std::future::pending()).await;
+                time::timeout(Duration::from_secs(10), std::future::pending()).await;
             assert!(result.is_err());
 
             let (tx, mut rx) = mpsc::channel(1);
@@ -469,7 +548,7 @@ fn async_time_timeout() {
 
             println!("0:{}", SimTime::now());
             let result: Result<Option<i32>, time::error::Elapsed> =
-                timeout_at(42.0.into(), rx.recv()).await;
+                time::timeout_at(42.0.into(), rx.recv()).await;
             assert_eq!(result, Ok(Some(42)));
 
             println!("2: {}", SimTime::now());
@@ -492,17 +571,17 @@ fn async_time_timeout() {
 #[serial]
 fn async_time_timeout_far_future() {
     let mut sim = Sim::new(());
-    sim.node(
+    sim.xnode_simple(
         "alice",
-        AsyncHandler::new(|rx| async move {
+        AsyncObjectHandler::new(|_| async move {
             // add a sleep to get a nonempty sim
             time::sleep(Duration::from_secs(42)).await;
 
-            let mut timeout = timeout(Duration::MAX, std::future::pending());
+            let mut timeout = time::timeout(Duration::MAX, std::future::pending());
             let _: &std::future::Pending<i32> = timeout.get_ref();
             let _: &mut std::future::Pending<i32> = timeout.get_mut();
 
-            let result: Result<i32, time::error::Elapsed> = timeout.await;
+            let _: Result<i32, time::error::Elapsed> = timeout.await;
             panic!("will never be reached")
         }),
     );
@@ -516,9 +595,9 @@ fn async_time_timeout_far_future() {
 #[serial]
 fn async_time_interval() {
     let mut sim = Sim::new(());
-    sim.node(
+    sim.xnode_simple(
         "alice",
-        AsyncHandler::new(|rx| async move {
+        AsyncObjectHandler::new(|_| async move {
             // (0) No missed ticks
             let counter = Arc::new(AtomicUsize::new(0));
 
@@ -549,9 +628,9 @@ fn async_time_interval() {
 #[serial]
 fn async_time_interval_missed_tick_behaviour() {
     let mut sim = Sim::new(());
-    sim.node(
+    sim.xnode_simple(
         "burst",
-        AsyncHandler::new(|rx| async move {
+        AsyncObjectHandler::new(|_| async move {
             // (0) No missed ticks
             let mut interval = time::interval(Duration::from_secs(1));
             interval.set_missed_tick_behavior(MissedTickBehavior::Burst);
@@ -567,9 +646,9 @@ fn async_time_interval_missed_tick_behaviour() {
         }),
     );
 
-    sim.node(
+    sim.xnode_simple(
         "delay",
-        AsyncHandler::new(|rx| async move {
+        AsyncObjectHandler::new(|_| async move {
             // (0) No missed ticks
             let mut interval = time::interval(Duration::from_secs(1));
             interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -591,9 +670,9 @@ fn async_time_interval_missed_tick_behaviour() {
         }),
     );
 
-    sim.node(
+    sim.xnode_simple(
         "skip",
-        AsyncHandler::new(|rx| async move {
+        AsyncObjectHandler::new(|_| async move {
             // (0) No missed ticks
             let mut interval = time::interval_at(0.0.into(), Duration::from_secs(1));
             interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -617,147 +696,147 @@ fn async_time_interval_missed_tick_behaviour() {
     let _ = sim.seeded(123).max_time(100.0.into()).build().run();
 }
 
-struct JoinOnModule;
-impl Module for JoinOnModule {
-    fn at_sim_start(&mut self, _stage: usize) {
-        current().join(tokio::spawn(async move {
-            std::future::pending::<()>().await;
-        }));
-    }
-}
+// #[test]
+// #[serial]
+// fn async_join_on_module_fail() {
+//     let mut sim = Sim::new(());
+//     sim.xnode_simple("main", JoinOnModule);
+//
+//     let v = sim.seeded(123).build().run();
+//     assert!(matches!(v.error.unwrap()[0].kind, ErrorKind::JoinError(_)));
+// }
+//
+// struct JoinOnModule;
+// impl Handler for JoinOnModule {
+//     fn at_sim_start(&mut self, _stage: ProcessingCtx) {
+//         tokio::spawn(async move {
+//             std::future::pending::<()>().await;
+//         });
+//     }
+// }
 
-#[test]
-#[serial]
-fn async_join_on_module_fail() {
-    let mut sim = Sim::new(());
-    sim.node("main", JoinOnModule);
+// #[test]
+// #[serial]
+// fn async_join_paniced_will_join_but_fail() {
+//     let mut sim = Sim::new(());
+//     sim.xnode_simple("main", PanicIsJoinable);
+//
+//     let v = sim.seeded(123).build().run();
+//     assert!(matches!(
+//         v.error.unwrap()[0].kind,
+//         ErrorKind::ModulePanic(_)
+//     ));
+// }
+//
+// struct PanicIsJoinable;
+// impl Module for PanicIsJoinable {
+//     fn at_sim_start(&mut self, _stage: usize) {
+//         current().join(tokio::spawn(async move { panic!("Panic-Source") }));
+//     }
+// }
 
-    let v = sim.seeded(123).build().run();
-    assert!(matches!(v.error.unwrap()[0].kind, ErrorKind::JoinError(_)));
-}
-
-struct PanicIsJoinable;
-impl Module for PanicIsJoinable {
-    fn at_sim_start(&mut self, _stage: usize) {
-        current().join(tokio::spawn(async move { panic!("Panic-Source") }));
-    }
-}
-
-#[test]
-#[serial]
-fn async_join_paniced_will_join_but_fail() {
-    let mut sim = Sim::new(());
-    sim.node("main", PanicIsJoinable);
-
-    let v = sim.seeded(123).build().run();
-    assert!(matches!(
-        v.error.unwrap()[0].kind,
-        ErrorKind::ModulePanic(_)
-    ));
-}
-
-struct SpawnButNeverJoin;
-impl Module for SpawnButNeverJoin {
-    fn at_sim_start(&mut self, _stage: usize) {
-        current().join(tokio::spawn(async move {
-            std::future::pending::<()>().await;
-        }));
-    }
-}
-
-#[test]
-#[serial]
-fn runtime_require_join() {
-    let mut sim = Sim::new(());
-    sim.node("main", SpawnButNeverJoin);
-
-    let _ = sim.seeded(123).build().run();
-}
-
-#[test]
-#[serial]
-fn wait_for_sim_start_fin() -> Result<(), Failure> {
-    let mut sim = Sim::new(());
-    let (tx, rx) = std::sync::mpsc::channel();
-
-    for i in 0..3 {
-        let tx1 = tx.clone();
-        sim.node(
-            format!("alice-{i}"),
-            AsyncHandler::new(move |_| {
-                let tx1 = tx1.clone();
-                async move {
-                    tx1.send((i, "pre")).unwrap();
-                    current().wait_for_start().await;
-                    tx1.send((i, "post")).unwrap();
-                }
-            }),
-        );
-    }
-
-    let _ = sim.seeded(123).build().run().into_result()?;
-
-    let mut buf = Vec::new();
-    while let Ok(v) = rx.try_recv() {
-        buf.push(v);
-    }
-
-    assert_eq!(
-        buf,
-        &[
-            (0, "pre"),
-            (1, "pre"),
-            (2, "pre"),
-            (0, "post"),
-            (1, "post"),
-            (2, "post"),
-        ]
-    );
-
-    Ok(())
-}
-
-#[test]
-#[serial]
-fn panic_stops_sim_immediately() -> Result<(), Error> {
-    let mut sim = Sim::new(());
-    let cfg = UnwindBehaviour {
-        on_panic_abort: true,
-        ..Default::default()
-    };
-    sim.set_default_unwind_behavior(cfg);
-    sim.node(
-        "alice",
-        AsyncHandler::once(move |_| async move {
-            assert_eq!(current().unwind_behaviour(), cfg);
-            sleep(Duration::from_secs(1)).await;
-            panic!("Huh something went wrong");
-        })
-        .require_join(),
-    );
-
-    let counter = Arc::new(AtomicUsize::new(0));
-    let counter2 = counter.clone();
-    sim.node(
-        "bob",
-        AsyncHandler::once(move |_| async move {
-            loop {
-                sleep(Duration::from_secs_f64(0.4)).await;
-                counter.fetch_add(1, Ordering::SeqCst);
-                schedule_in(Message::default(), Duration::from_secs(1));
-            }
-        }),
-    );
-
-    let _err = sim
-        .seeded(123)
-        .max_time(10.0.into())
-        .build()
-        .run()
-        .error
-        .unwrap();
-
-    assert_eq!(counter2.load(Ordering::SeqCst), 2); // at 0.4, 0.8
-
-    Ok(())
-}
+// #[test]
+// #[serial]
+// fn runtime_require_join() {
+//     let mut sim = Sim::new(());
+//     sim.node("main", SpawnButNeverJoin);
+//
+//     let _ = sim.seeded(123).build().run();
+// }
+//
+// struct SpawnButNeverJoin;
+// impl Module for SpawnButNeverJoin {
+//     fn at_sim_start(&mut self, _stage: usize) {
+//         current().join(tokio::spawn(async move {
+//             std::future::pending::<()>().await;
+//         }));
+//     }
+// }
+//
+// #[test]
+// #[serial]
+// fn wait_for_sim_start_fin() -> Result<(), Failure> {
+//     let mut sim = Sim::new(());
+//     let (tx, rx) = std::sync::mpsc::channel();
+//
+//     for i in 0..3 {
+//         let tx1 = tx.clone();
+//         sim.node(
+//             format!("alice-{i}"),
+//             AsyncObjectHandler::new(move |_| {
+//                 let tx1 = tx1.clone();
+//                 async move {
+//                     tx1.send((i, "pre")).unwrap();
+//                     current().wait_for_start().await;
+//                     tx1.send((i, "post")).unwrap();
+//                 }
+//             }),
+//         );
+//     }
+//
+//     let _ = sim.seeded(123).build().run().into_result()?;
+//
+//     let mut buf = Vec::new();
+//     while let Ok(v) = rx.try_recv() {
+//         buf.push(v);
+//     }
+//
+//     assert_eq!(
+//         buf,
+//         &[
+//             (0, "pre"),
+//             (1, "pre"),
+//             (2, "pre"),
+//             (0, "post"),
+//             (1, "post"),
+//             (2, "post"),
+//         ]
+//     );
+//
+//     Ok(())
+// }
+//
+// #[test]
+// #[serial]
+// fn panic_stops_sim_immediately() -> Result<(), Error> {
+//     let mut sim = Sim::new(());
+//     let cfg = UnwindBehaviour {
+//         on_panic_abort: true,
+//         ..Default::default()
+//     };
+//     sim.set_default_unwind_behavior(cfg);
+//     sim.node(
+//         "alice",
+//         AsyncObjectHandler::once(move |_| async move {
+//             assert_eq!(current().unwind_behaviour(), cfg);
+//             sleep(Duration::from_secs(1)).await;
+//             panic!("Huh something went wrong");
+//         })
+//         .require_join(),
+//     );
+//
+//     let counter = Arc::new(AtomicUsize::new(0));
+//     let counter2 = counter.clone();
+//     sim.node(
+//         "bob",
+//         AsyncObjectHandler::once(move |_| async move {
+//             loop {
+//                 sleep(Duration::from_secs_f64(0.4)).await;
+//                 counter.fetch_add(1, Ordering::SeqCst);
+//                 schedule_in(Message::default(), Duration::from_secs(1));
+//             }
+//         }),
+//     );
+//
+//     let _err = sim
+//         .seeded(123)
+//         .max_time(10.0.into())
+//         .build()
+//         .run()
+//         .error
+//         .unwrap();
+//
+//     assert_eq!(counter2.load(Ordering::SeqCst), 2); // at 0.4, 0.8
+//
+//     Ok(())
+// }

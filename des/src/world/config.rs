@@ -22,7 +22,7 @@ impl World {
         prop: &str,
         value: &Value,
     ) -> Result<(), ConfigError> {
-        let nodes = self.nodes(node_selector);
+        let nodes = self.select(node_selector);
         for node in nodes {
             node.config_set(ty_selector, prop, value)?;
         }
@@ -51,7 +51,7 @@ impl World {
         })?;
 
         for (node_selector, props) in types {
-            for node in self.nodes(&node_selector) {
+            for node in self.select(&node_selector) {
                 node.config_apply(props)?;
             }
         }

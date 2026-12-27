@@ -155,7 +155,7 @@ impl StdError for Error {}
 impl From<io::Error> for Error {
     fn from(value: io::Error) -> Self {
         Error::new(
-            try_current().map_or(ObjectPath::from(""), |c| c.path.clone()),
+            try_current().map_or(ObjectPath::from(""), |c| c.path()),
             ErrorKind::PropParsingError(Box::new(value)),
         )
     }

@@ -1,10 +1,7 @@
 use crate::{
     Error, ErrorKind, Failure,
-    gate::Connection,
-    module::{DummyModule, MOD_CTX, ModuleContext, try_current},
     net::{self, Receiver},
     node::{self, Node, Ptr},
-    prelude::{GateRef, Message, Module, ModuleRef, ObjectPath},
     runtime::{
         bench::Profiler, event::FutureEventSet, limit::RuntimeLimit, result::RuntimeResult,
         rng::set_rng,
@@ -24,7 +21,6 @@ use std::{
     sync::Arc,
 };
 
-mod api;
 mod bench;
 mod builder;
 mod event;
@@ -38,7 +34,6 @@ pub mod handlers;
 
 pub(crate) use exec::*;
 
-pub use self::api::{fail, globals, report, schedule_event};
 pub use self::builder::*;
 pub use self::event::{EventSink, SimLifecycle};
 pub use self::events::*;
@@ -66,27 +61,7 @@ pub(crate) const SYM_CROSSMARK: char = '\u{02df}';
 ///
 /// # Examples
 ///
-/// ```
-/// # use des::prelude::*;
-/// # use des::runtime::handlers::HandlerFn;
-/// # use des::runtime::SimLifecycle;
-/// # use des::Failure;
-/// struct Inner;
-/// impl SimLifecycle for Inner {
-///     fn at_sim_start(rt: &mut Sim<Inner>)  -> Result<(), Failure> {
-///         println!("Hello simulation");
-///         /* Do something */
-///         Ok(())
-///     }
-/// }
-///
-/// let mut sim = Sim::new(Inner);
-/// sim.node("alice", HandlerFn::new(|msg| {
-///     /* Message processing */
-/// }));
-///
-/// let _ = sim.build().run(); // prints 'Hello simulation'
-/// ```
+/// TODO
 pub struct Sim<A> {
     /// A inner field of a network simulation that can be used to attach
     /// custom lifetime handlers to a simulation
@@ -97,7 +72,6 @@ pub struct Sim<A> {
 
     pub(crate) error: Vec<Error>,
 
-    globals: Arc<Globals>,
     world: Arc<World>,
 
     future_event_set: FutureEventSet<NetEvents>,
@@ -444,10 +418,6 @@ impl<A: SimLifecycle> Sim<A> {
 }
 
 impl<A> Sim<A> {
-    pub(crate) fn with_roots<R>(&self, f: impl FnOnce(&ModuleRoots) -> R) -> R {
-        f(&self.roots.lock().expect("failed to lock"))
-    }
-
     /// Creates a new network simulation, with an inner application `A`.
     ///
     /// This allready binds the simulation globals to this instance.
@@ -456,32 +426,22 @@ impl<A> Sim<A> {
         SimBuilder::new(inner)
     }
 
-    /// Returns an iterator over all nodes in the simulation.
-    pub fn nodes(&self) -> impl Iterator<Item = ObjectPath> + '_ {
-        self.with_roots(|mods| {
-            mods.nodes()
-                .map(|v| v.path())
-                .collect::<Vec<_>>()
-                .into_iter()
-        })
-    }
-
     /// Sets the output directory for this simulation.
     #[allow(clippy::missing_panics_doc)]
     pub fn set_output_dir(&self, dir: PathBuf) {
-        *self.dir.lock().expect("failed") = Some(dir);
+        self.world.set_output_dir(dir);
     }
 
     /// Returns a handle to the simulation globals.
-    pub fn globals(&self) -> Arc<Globals> {
-        self.globals.clone()
+    pub fn world(&self) -> Arc<World> {
+        self.world.clone()
     }
 }
 
 impl<A> Deref for Sim<A> {
-    type Target = Globals;
+    type Target = World;
     fn deref(&self) -> &Self::Target {
-        &self.globals
+        &self.world
     }
 }
 
@@ -490,7 +450,7 @@ impl<A: Debug> Debug for Sim<A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Sim")
             .field("inner", &self.inner)
-            .field("modules", &self.roots)
+            .field("nodes", &self.nodes())
             .finish()
     }
 }
@@ -498,48 +458,7 @@ impl<A: Debug> Debug for Sim<A> {
 impl<A> Drop for Sim<A> {
     fn drop(&mut self) {
         self.world.clear();
-
-        // SAFETY: Remove ctxs, since the next use of a `Sim` may occur on
-        // a different thread
-        unsafe {
-            MOD_CTX.reset(None);
-        }
-    }
-}
-
-/// A trait that descibes that an object can be build into a tree of modules
-/// at a given scope within the simulation.
-///
-/// Types that implement `ModuleBlock` should be treated as builders for the actual
-/// block of modules. They can contain abitrary information that may be relevent to the
-/// build process of the actual modules within the block.
-///
-/// A module block can consist of either:
-/// - no module at all
-/// - on module specifically at the position defined by the scope
-/// - on module at the scope position, an more as direct or indirect children of the first module.
-///
-/// See [`Spawner`] for more information.
-pub trait IntoModuleTree {
-    /// The returns type of the build method. This will be returned by `Sim::node`
-    type Ret;
-
-    /// Build the described module block within the context of scoped part of
-    /// a simulation.
-    fn build<A>(self, spawner: Spawner<'_, A>) -> Self::Ret;
-}
-
-impl<M: Module> IntoModuleTree for M {
-    type Ret = ();
-    fn build<A>(self, mut spawner: Spawner<'_, A>) -> Self::Ret {
-        spawner.root(self);
-    }
-}
-
-impl IntoModuleTree for () {
-    type Ret = ();
-    fn build<A>(self, mut spawner: Spawner<'_, A>) -> Self::Ret {
-        spawner.root(DummyModule);
+        World::current().clear();
     }
 }
 
@@ -547,48 +466,9 @@ impl<A: SimLifecycle> Sim<A> {
     fn at_sim_start(&mut self) -> Result<(), Failure> {
         set_hook(Box::new(panic_hook));
 
-        let mods = self.roots.lock().expect("failed");
-        // (2) Run network-node sim_starting stages
-        // - inline this to ensure this is run before any possible events
-
-        // This is a explicit for loop to prevent borrow rt only in the inner block
-        // allowing preemtive dropping of 'module' so that rt can be used in
-        // 'module_handle_jobs'.
-        let max_stage = mods
-            .nodes()
-            .fold(1, |acc, module| acc.max(module.num_sim_start_stages()));
-
-        drop(mods);
-
-        // (2.1) Call the stages in order, parallel over all modules
-        for stage in 0..max_stage {
-            // Direct indexing since rt must be borrowed mutably in handle_buffers.
-            let mods = self
-                .roots
-                .lock()
-                .expect("failed")
-                .nodes()
-                .collect::<Vec<_>>();
-            for module in mods {
-                // Use cloned handles to appease the brwchk
-                if stage < module.num_sim_start_stages() {
-                    let ctx = EventExecutionContext::default();
-
-                    module.activate_with(Some(ctx.clone()));
-
-                    #[cfg(feature = "log-internal")]
-                    tracing::info!("Calling at_sim_start({}).", stage);
-                    module.at_sim_start(stage);
-                    module.deactivate();
-
-                    ctx.finish(self)?;
-                }
-            }
-        }
-
         // (2.2) XNODE
 
-        let xnodes = self.xnodes.lock().expect("failed").clone();
+        let xnodes = self.world.nodes();
         for node in xnodes {
             node::activate();
             node.at_sim_start();
@@ -611,34 +491,9 @@ impl<A: SimLifecycle> Sim<A> {
             return Err(error.into());
         }
 
-        let mods = self
-            .roots
-            .lock()
-            .expect("failed")
-            .nodes()
-            .collect::<Vec<_>>();
-        for module in mods {
-            let ctx = EventExecutionContext::default();
-            module.activate_with(Some(ctx.clone()));
-
-            #[cfg(feature = "log-internal")]
-            tracing::info!("Calling 'at_sim_end'");
-            error.extend(
-                module
-                    .at_sim_end()
-                    .map_err(Failure::into_inner)
-                    .err()
-                    .unwrap_or(Vec::new()),
-            );
-            module.deactivate();
-
-            ctx.finish(self)?;
-        }
-        error.append(&mut self.error);
-
         // (2.2) XNODE
 
-        let xnodes = self.xnodes.lock().expect("failed").clone();
+        let xnodes = self.world.nodes();
         for node in xnodes {
             node::activate();
             error.extend(
@@ -662,18 +517,6 @@ impl<A: SimLifecycle> Sim<A> {
 }
 
 impl<A: SimLifecycle> Sim<A> {
-    ///
-    /// Adds a message event into a [`Sim<A>`] onto a gate.
-    ///
-    pub fn add_message_onto(&mut self, gate: GateRef, message: impl Into<Message>, time: SimTime) {
-        let event = MessageExitingConnection {
-            con: Connection::new_sourceless(gate),
-            msg: message.into(),
-        };
-
-        self.add_event(NetEvents::MessageExitingConnection(event), time);
-    }
-
     /// TODO: Doc
     pub fn schedule_message_to(
         &mut self,
@@ -690,46 +533,11 @@ impl<A: SimLifecycle> Sim<A> {
             }),
             time,
         );
-        // let event = HandlerMessageReceiveEvent {
-        //     handler,
-        //     msg: msg.into(),
-        // };
-        // self.add_event(NetEvents::HandlerMessageReceiveEvent(event), time);
-    }
-
-    ///
-    /// Adds a message event into a [`Sim<A>`] onto a module.
-    ///
-    pub fn handle_message_on(
-        &mut self,
-        module: impl Into<ModuleRef>,
-        message: impl Into<Message>,
-        time: SimTime,
-    ) {
-        let event = HandleMessageEvent {
-            module: module.into(),
-            message: message.into(),
-        };
-
-        self.add_event(NetEvents::HandleMessageEvent(event), time);
     }
 }
 
 fn panic_hook(info: &PanicHookInfo) {
-    if let Some(current) = try_current() {
-        if let Some(location) = info.location() {
-            eprintln!(
-                "module '{}' panicked at {}:{}:{} after {}",
-                current.path(),
-                location.file(),
-                location.line(),
-                location.column(),
-                SimTime::now()
-            );
-        }
-
-        report_panic(&current, info);
-    } else if let Some(current) = node::try_current() {
+    if let Some(current) = node::try_current() {
         if let Some(location) = info.location() {
             eprintln!(
                 "node '{}' panicked at {}:{}:{} after {}",
@@ -741,7 +549,7 @@ fn panic_hook(info: &PanicHookInfo) {
             );
         }
 
-        report_nodes_panic(&current, info);
+        report_panic(&current, info);
     } else {
         eprintln!("thread 'main' panicked:");
     }
@@ -759,24 +567,7 @@ fn panic_hook(info: &PanicHookInfo) {
     eprintln!("Box<dyn Any>");
 }
 
-fn report_panic(handle: &ModuleContext, info: &PanicHookInfo) {
-    let behaviour = handle.unwind_behaviour();
-    if behaviour.ignore_panics {
-        println!("< ig ori");
-        return;
-    }
-
-    let payload = into_payload_box(info);
-    let error = Error::new_current(ErrorKind::ModulePanic(payload));
-
-    if behaviour.on_panic_abort {
-        handle.exec().report_failure(error);
-    } else {
-        handle.exec().report_error(error);
-    }
-}
-
-fn report_nodes_panic(handle: &Node, info: &PanicHookInfo) {
+fn report_panic(handle: &Node, info: &PanicHookInfo) {
     let behaviour = handle.unwind_behaviour();
     if behaviour.ignore_panics {
         println!("< ig ori");
