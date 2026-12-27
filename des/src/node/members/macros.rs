@@ -11,7 +11,7 @@
 /// Result<(), PropError>` is optional (absent = read-only, e.g. a computed value),
 /// `check` is an optional dry run used by the all-or-nothing walkers, and `source` names
 /// a field (a `Trace<_>`) that the setter fires. Duplicate names are a compile error.
-/// Prefer [`component!`], which also implements `Object` and registers the view.
+/// Prefer `component!`, which also implements `Object` and registers the view.
 #[macro_export]
 macro_rules! members {
     (@help) => { "" };

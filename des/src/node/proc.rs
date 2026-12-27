@@ -54,7 +54,7 @@ use tokio::{
 };
 
 use crate::{
-    node::{Me, ObjUID, Object, Ptr, WeakPtr, schedule_activation, schedule_event},
+    node::{Me, ObjUID, Object, Ptr, WeakPtr},
     runtime::{NetEvents, NodeEvent, NodeEventKind},
     time::{Driver, SimTime, TimerSlot},
 };
@@ -318,7 +318,7 @@ impl Node {
         r
     }
 
-    /// Run this node's ready tasks to quiescence (up to [`DRAIN_ROUNDS`] steps for tasks that
+    /// Run this node's ready tasks to quiescence (up to `DRAIN_ROUNDS` steps for tasks that
     /// yield). Called inside a `dispatch` or a task it only records the request; the outermost
     /// dispatch or drain performs it.
     pub fn drain(self: &Arc<Self>) {
@@ -392,6 +392,13 @@ pub(super) struct NodeActiveGuard;
 
 impl NodeActiveGuard {
     pub(super) fn activate(node: &Arc<Node>, initator: Initiator) -> Self {
+        let world = node.world();
+        assert!(
+            world.is_public(),
+            "Node that is about to do work is not connected to the defined world"
+        );
+        assert!(world.exec.is_empty());
+
         *node.exec.initiator.lock().unwrap() = Some(initator);
         ACTIVE_NODE.swap(&mut Some(node.clone()));
         NodeActiveGuard
@@ -438,7 +445,9 @@ impl<T: ?Sized + Send + Sync + 'static> Ptr<T> {
         activation: impl FnOnce(Ptr<T>) + Send + 'static,
         time: SimTime,
     ) {
-        schedule_activation(self.clone(), time, activation);
+        self.node()
+            .world()
+            .schedule_activation(self.clone(), time, activation);
     }
 
     /// Direct call to the resposible handler
@@ -523,7 +532,7 @@ impl Node {
 
             driver.next_wakeup = next_wakeup;
 
-            schedule_event(
+            self.world().schedule_event(
                 NetEvents::NodeEvent(NodeEvent {
                     node: self.clone(),
                     kind: NodeEventKind::Wakeup,

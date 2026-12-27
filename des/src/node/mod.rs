@@ -22,17 +22,6 @@
 //! to preserve existing back-links. All relevant operations should be performed through
 //! newest aggregate `root()` using the `read()` helper.
 //!
-//! # Implemenating traits
-//!
-//! | What | Implement on | Required? |
-//! |---|---|---|
-//! | [`Object`] | `T` | Yes |
-//! | `Send + Sync + 'static` | `T` | Yes |
-//! | Your interface trait | [`Obj<T>`] | Once per interface and type |
-//! | [`Query`] | `dyn Interface` | Once per interface, with `View = Self` |
-//! | [`Query`] | `T` or [`Obj<T>`] | Never by hand: every `T: Object` has it |
-//! | Helpers without aggregate access | `T` (inherent `impl`) | Optional |
-//! | Helpers needing `this()` | Extension trait on [`Obj<T>`] | Optional |
 
 use std::{
     any::{Any, TypeId, type_name},
@@ -135,8 +124,7 @@ impl BackLink {
 
 /// Put a `Me<Self>` field in your struct, create it with `Me::new()`, and name
 /// the field in `object!(Type { field })`. It starts **uninitialized**: the
-/// object's id and node are assigned by [`Node::add`], and until then every
-/// query reports [`MeError::Uninitialized`]. It holds only a weak link, so it
+/// object's id and node are assigned by [`Node::add`]. It holds only a weak link, so it
 /// creates no reference cycle.
 pub struct Me<T> {
     link: Arc<BackLink>,
@@ -379,7 +367,7 @@ impl Node {
     /// new
     #[must_use]
     pub fn new(path: ObjectPath) -> Arc<Self> {
-        Self::new_in(path, &Arc::default()) // GET or Defautl
+        Self::new_in(path, &World::current())
     }
 
     /// Creates a new node in the provided world

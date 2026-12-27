@@ -65,6 +65,9 @@ pub struct SimBuilder<A> {
 impl<A> SimBuilder<A> {
     /// Creates a new simulation builder with the given application.
     pub fn new(app: A) -> Self {
+        let world = World::current();
+        world.clear();
+
         SimBuilder {
             quiet: false,
             rng: Box::new(rand::rngs::StdRng::from_rng(
@@ -79,7 +82,7 @@ impl<A> SimBuilder<A> {
             cqueue_bucket_timespan: Duration::from_secs_f64(0.0025),
 
             app,
-            world: Arc::default(),
+            world,
         }
     }
 

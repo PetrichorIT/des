@@ -163,7 +163,6 @@ fn builder_async_failable_with_fail() {
             if true {
                 return Err(io::Error::new(io::ErrorKind::Other, "other"));
             }
-
             Ok(())
         }),
     );

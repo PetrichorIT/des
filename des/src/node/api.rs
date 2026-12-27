@@ -1,33 +1,12 @@
-use std::{
-    error::Error as StdError,
-    sync::{Arc, LazyLock, PoisonError},
-};
+use std::sync::{Arc, PoisonError};
 
 use tokio::task::JoinHandle;
 
 use crate::{
-    Error, ObjectPath,
-    net::{Receiver, message::Message},
+    ObjectPath,
     node::{Node, Ptr, UnwindBehaviour},
-    runtime::{EventExecutionContext, HandlerActivationEvent, NetEvents},
     time::SimTime,
 };
-
-pub(crate) static EXEC_CTX: LazyLock<EventExecutionContext> =
-    LazyLock::new(EventExecutionContext::default);
-
-pub(crate) fn activate() {
-    EXEC_CTX.ensure_empty();
-}
-
-pub(crate) fn deactivate() -> EventExecutionContext {
-    assert!(Node::try_current().is_none());
-    EXEC_CTX.clone()
-}
-
-pub(crate) fn exec() -> EventExecutionContext {
-    EXEC_CTX.clone()
-}
 
 /// Retuns a handle to the context of the current node. This
 /// handle can be used on inspect and change the node simulation
@@ -56,79 +35,6 @@ pub fn current() -> Arc<Node> {
 #[track_caller]
 pub fn try_current() -> Option<Arc<Node>> {
     Node::try_current()
-}
-
-/// Schedules a event level handler activation using a specific closure
-///
-/// # Panics
-///
-/// This function panics if the provided handler is not of type `T`.
-pub fn schedule_activation<T: ?Sized + Send + Sync + 'static>(
-    handler: Ptr<T>,
-    time: SimTime,
-    act: impl FnOnce(Ptr<T>) + Send + 'static,
-) {
-    EXEC_CTX.schedule_event(
-        NetEvents::HandlerActivationEvent(HandlerActivationEvent {
-            handler: handler.cast_object().downgrade(),
-            node: handler.node(),
-            activation_fn: Box::new(move || act(handler)),
-        }),
-        time,
-    );
-}
-
-/// TODO: Doc
-#[track_caller]
-pub fn schedule_message(msg: Message, time: SimTime, handler: Ptr<dyn Receiver>) {
-    EXEC_CTX.schedule_event(
-        NetEvents::HandlerActivationEvent(HandlerActivationEvent {
-            handler: handler.cast_object().downgrade(),
-            node: handler.node(),
-            activation_fn: Box::new(move || handler.receive(msg)),
-        }),
-        time,
-    );
-}
-
-/// Low-level event scheduling
-#[track_caller]
-pub fn schedule_event(events: NetEvents, time: SimTime) {
-    EXEC_CTX.schedule_event(events, time);
-}
-
-/// Reports an error that will fail the current simulation. This will
-/// NOT terminate the simulation, but rather report the error at the end
-/// of the simulation.
-///
-/// > *This function should only be called within the simulation*
-///
-/// # Panics
-///
-/// This function panics if the no runtime is currently active.
-/// Note that a runtime is active if a instance of [`Sim`](super::Sim) exists.
-#[track_caller]
-pub fn report<E: Into<Box<dyn StdError + Send + Sync>>>(e: E) {
-    EXEC_CTX.report_error(Error::other(e));
-}
-
-/// Fail the current simulation with the given error. This will terminate
-/// the simulation after the current event has finished executing.
-///
-/// > *This function should only be called within the simulation*
-///
-/// # Panics
-///
-/// This function panics if the no runtime is currently active.
-/// Note that a runtime is active if a instance of [`Sim`](super::Sim) exists.
-#[track_caller]
-pub fn fail<E: Into<Box<dyn StdError + Send + Sync>>>(e: E) {
-    EXEC_CTX.report_failure(Error::other(e));
-}
-
-#[track_caller]
-pub(crate) fn fail_with_error(error: Error) {
-    EXEC_CTX.report_failure(error);
 }
 
 impl Node {
@@ -191,13 +97,17 @@ impl<T: ?Sized + Send + Sync + 'static> Ptr<T> {
     /// Schedules an activation of this handler, with the provided closure
     /// being executed in an event enviroment.
     pub fn dispatch(&self, act: impl FnOnce(Ptr<T>) + Send + 'static) {
-        schedule_activation(self.clone(), SimTime::now(), act);
+        self.node()
+            .world()
+            .schedule_activation(self.clone(), SimTime::now(), act);
     }
 
     /// Schedules an activation of this handler, with the provided closure
     /// being executed in an event enviroment at the specified time.
     pub fn dispatch_at(&self, act: impl FnOnce(Ptr<T>) + Send + 'static, time: SimTime) {
-        schedule_activation(self.clone(), time, act);
+        self.node()
+            .world()
+            .schedule_activation(self.clone(), time, act);
     }
 
     // pub fn execute(&self, act: impl FnOnce(Ptr<T>) + Send + 'static) {}

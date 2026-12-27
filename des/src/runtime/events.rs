@@ -1,6 +1,6 @@
 use crate::{
     Failure, Sim,
-    node::{self, Node, NodePtr, Object, WeakPtr},
+    node::{Node, NodePtr, Object, WeakPtr},
     runtime::event::SimLifecycle,
 };
 use std::{fmt::Debug, sync::Arc};
@@ -48,10 +48,9 @@ pub struct HandlerActivationEvent {
 
 impl HandlerActivationEvent {
     fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
-        node::activate();
         self.node
             .handle_activation(self.handler, self.activation_fn);
-        node::deactivate().finish_non_exclusive(rt)
+        self.node.world().exec.finish_non_exclusive(rt)
     }
 }
 
@@ -80,9 +79,8 @@ pub enum NodeEventKind {
 
 impl NodeEvent {
     fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
-        node::activate();
         self.node.handle_node_scope(self.kind);
-        node::deactivate().finish_non_exclusive(rt)
+        self.node.world().exec.finish_non_exclusive(rt)
     }
 }
 

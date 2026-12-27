@@ -1,33 +1,45 @@
 //! World
 
 use std::{
+    cell::OnceCell,
     path::PathBuf,
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU32, Ordering},
     },
 };
 
-use crate::node::{NodePtr, UnwindBehaviour};
+use crate::{
+    node::{NodePtr, UnwindBehaviour},
+    runtime::EventExecutionContext,
+};
 
 pub mod config;
+
+mod exec;
+
+pub use self::exec::{fail, report};
 
 /// The shared global state of the world
 #[derive(Debug, Default)]
 pub struct World {
     nodes: Mutex<Vec<NodePtr>>,
-    dir: Mutex<Option<PathBuf>>,
     channel_id: AtomicU32,
 
+    dir: Mutex<Option<PathBuf>>,
     default_unwind_behaviour: Mutex<UnwindBehaviour>,
+
+    pub(crate) exec: EventExecutionContext,
 }
 
-static CURRENT: OnceLock<Arc<World>> = OnceLock::new();
+thread_local! {
+    static CURRENT: OnceCell<Arc<World>> = const { OnceCell::new() }
+}
 
 impl World {
     /// Retrieves the world instance.
     pub fn current() -> Arc<World> {
-        CURRENT.get_or_init(Arc::default).clone()
+        CURRENT.with(|c| c.get_or_init(Arc::default).clone())
     }
 
     pub(crate) fn next_channel_id(&self) -> u32 {
@@ -53,7 +65,7 @@ impl World {
     ///
     /// Usually true, but not in tests.
     pub fn is_public(self: &Arc<World>) -> bool {
-        CURRENT.get().is_some_and(|p| Arc::ptr_eq(self, p))
+        CURRENT.with(|g| g.get().is_some_and(|p| Arc::ptr_eq(self, p)))
     }
 
     /// Registers a new node with the global registry.

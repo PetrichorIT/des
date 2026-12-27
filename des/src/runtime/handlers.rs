@@ -5,8 +5,9 @@ use tokio::sync::mpsc;
 use crate::{
     Error, ErrorKind,
     net::{self, Receiver},
-    node::{self, Me, fail_with_error},
+    node::{self, Me},
     object,
+    world::World,
 };
 use std::{
     error::Error as StdError,
@@ -101,7 +102,9 @@ impl AsyncObjectHandler {
                 Box::pin(async move {
                     let result = f(rx).await;
                     if let Err(err) = result {
-                        fail_with_error(Error::new_current(ErrorKind::ModuleFailed(Box::new(err))));
+                        World::current().fail_with_error(Error::new_current(
+                            ErrorKind::ModuleFailed(Box::new(err)),
+                        ));
                     }
                 })
             }))),

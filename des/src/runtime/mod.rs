@@ -466,14 +466,14 @@ impl<A: SimLifecycle> Sim<A> {
     fn at_sim_start(&mut self) -> Result<(), Failure> {
         set_hook(Box::new(panic_hook));
 
+        assert!(self.world.exec.is_empty());
+
         // (2.2) XNODE
 
         let xnodes = self.world.nodes();
         for node in xnodes {
-            node::activate();
             node.at_sim_start();
-            let ctx = node::deactivate();
-            ctx.finish_non_exclusive(self)?;
+            node.world().exec.finish_non_exclusive(self)?;
         }
 
         A::at_sim_start(self)?;
@@ -495,15 +495,14 @@ impl<A: SimLifecycle> Sim<A> {
 
         let xnodes = self.world.nodes();
         for node in xnodes {
-            node::activate();
             error.extend(
                 node.at_sim_end()
                     .map_err(Failure::into_inner)
                     .err()
                     .unwrap_or(Vec::new()),
             );
-            let ctx = node::deactivate();
-            ctx.finish_non_exclusive(self)?;
+
+            node.world().exec.finish_non_exclusive(self)?;
         }
         error.append(&mut self.error);
 
@@ -578,9 +577,9 @@ fn report_panic(handle: &Node, info: &PanicHookInfo) {
     let error = Error::new_current(ErrorKind::ModulePanic(payload));
 
     if behaviour.on_panic_abort {
-        node::exec().report_failure(error);
+        handle.world().exec.report_failure(error);
     } else {
-        node::exec().report_error(error);
+        handle.world().exec.report_error(error);
     }
 }
 

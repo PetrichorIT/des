@@ -3,8 +3,8 @@
 //! # API architecture
 //!
 //! set(node-select, type-select, prop-name, value) : free-fn
-//! node.set(type-select, prop-name, value)         : Arc<Node>
-//! member.set(prop-name, value)                    : Configurable
+//! node.set(type-select, prop-name, value)         : `Arc<Node>`
+//! member.set(prop-name, value)                    : `Configurable`
 //!
 //!
 //! F: set, get, check, freeze
