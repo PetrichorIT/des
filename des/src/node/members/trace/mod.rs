@@ -549,7 +549,7 @@ pub struct Context {
 
 impl fmt::Display for Context {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}#{}.{}", self.type_name, self.uid.id(), self.source)
+        write!(f, "{} {:?}.{}", self.type_name, self.uid, self.source)
     }
 }
 
@@ -686,9 +686,9 @@ pub fn describe_sources(node: &Arc<Node>) -> Vec<String> {
                     ", typed only"
                 };
                 Some(format!(
-                    "{}#{}.{}: {} [{} sinks{typed_only}] {}",
+                    "{}#{:?}.{}: {} [{} sinks{typed_only}] {}",
                     p.type_info().name,
-                    p.uid().id(),
+                    p.uid(),
                     meta.name,
                     s.source_info().type_name,
                     s.sink_count(),

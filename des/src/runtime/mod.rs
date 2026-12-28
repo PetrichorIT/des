@@ -62,7 +62,7 @@ pub(crate) const SYM_CROSSMARK: char = '\u{02df}';
 /// # Examples
 ///
 /// TODO
-pub struct Sim<A> {
+pub struct Sim<A = ()> {
     /// A inner field of a network simulation that can be used to attach
     /// custom lifetime handlers to a simulation
     pub inner: A,
@@ -466,6 +466,9 @@ impl<A: SimLifecycle> Sim<A> {
     fn at_sim_start(&mut self) -> Result<(), Failure> {
         set_hook(Box::new(panic_hook));
 
+        if !self.world.exec.is_empty() {
+            self.world().exec.finish_non_exclusive(self)?;
+        }
         assert!(self.world.exec.is_empty());
 
         // (2.2) XNODE

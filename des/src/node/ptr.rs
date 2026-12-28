@@ -26,7 +26,25 @@ impl<T: ?Sized> Ptr<T> {
     /// of the object itself
     #[must_use]
     pub fn ptr_eq<U: ?Sized>(&self, other: &Ptr<U>) -> bool {
-        self.owner.uid == other.owner.uid
+        self.owner == other.owner
+    }
+
+    /// The index of this instance of `Self`.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn instance(&self) -> usize {
+        self.agg
+            .instance_of(self.owner)
+            .expect("a live Ptr's object is always in its node")
+    }
+
+    /// The concrete type name
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn concrete_type_name(&self) -> &'static str {
+        self.agg
+            .type_name_of(self.owner)
+            .expect("a live Ptr's object is always in its node")
     }
 
     pub(crate) fn uid(&self) -> ObjUID {

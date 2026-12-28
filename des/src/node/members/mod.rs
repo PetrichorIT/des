@@ -373,8 +373,7 @@ impl Node {
             .get_all::<dyn Members>()
             .into_iter()
             .filter(|p| p.type_info().matches(selector.basename))
-            .enumerate()
-            .filter(|(_, p)| filter(&**p))
+            .filter(|p| filter(&**p))
             .collect();
 
         if found.is_empty() {
@@ -384,7 +383,7 @@ impl Node {
         // Only objects of one type should be selected.
         let mut types: Vec<(TypeId, &'static str)> = found
             .iter()
-            .map(|p| (p.1.type_info().type_id, p.1.uid().type_name()))
+            .map(|p| (p.type_info().type_id, p.concrete_type_name()))
             .collect();
         types.sort_unstable_by_key(|t| t.1);
         types.dedup_by_key(|t| t.0);
@@ -395,12 +394,10 @@ impl Node {
             ));
         }
 
-        // Assume the list is index-sorted
-        // TODO: check that assumption with debug_assertion
         let found = match selector.subselector {
-            TypeSubSelector::All => found.into_iter().map(|(_, p)| p).collect(),
+            TypeSubSelector::All => found.into_iter().collect(),
             TypeSubSelector::Index(i)
-                if let Some((_, ith)) = found.into_iter().find(|&(j, _)| j == i) =>
+                if let Some(ith) = found.into_iter().find(|p| p.instance() == i) =>
             {
                 vec![ith]
             }

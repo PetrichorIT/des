@@ -47,7 +47,7 @@ pub(crate) use self::guard::SimGuard;
 /// fn build_node(ctx: ModuleContext, module_impl: impl Module) -> ModuleRef;
 /// ```
 #[must_use]
-pub struct SimBuilder<A> {
+pub struct SimBuilder<A = ()> {
     quiet: bool,
     rng: Box<dyn RngCore>,
     limit: RuntimeLimit,
@@ -195,14 +195,14 @@ impl<A> SimBuilder<A> {
 
     /// XNODE
     #[track_caller]
-    pub fn xnode(&mut self, path: impl Into<ObjectPath>) -> NodeBuilder {
+    pub fn node(&mut self, path: impl Into<ObjectPath>) -> NodeBuilder {
         NodeBuilder::new(path.into(), self)
     }
 
     /// XNODE
     #[allow(clippy::missing_panics_doc)]
     #[track_caller]
-    pub fn xnode_simple<U: Object>(&mut self, path: impl Into<ObjectPath>, handler: U) -> Ptr<U> {
+    pub fn simple_node<U: Object>(&mut self, path: impl Into<ObjectPath>, handler: U) -> Ptr<U> {
         NodeBuilder::new(path.into(), self)
             .attach(handler)
             .finish()
@@ -270,13 +270,18 @@ impl NodeBuilder {
     }
 
     /// Attaches a handler
+    #[allow(clippy::return_self_not_must_use)]
     pub fn attach<U: Object>(self, object: U) -> Self {
         self.node.add(object);
         self
     }
 
     /// Attaches a handler
-    #[allow(clippy::needless_pass_by_value, clippy::return_self_not_must_use)]
+    #[allow(
+        clippy::needless_pass_by_value,
+        clippy::return_self_not_must_use,
+        clippy::must_use_candidate
+    )]
     pub fn attach_ptr<U>(self, object: &Ptr<U>) -> Self {
         self.node.merge(&object.node());
         self

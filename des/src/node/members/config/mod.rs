@@ -422,7 +422,7 @@ pub fn check_defaults<M: Members + ?Sized>(obj: &M) -> Result<(), ConfigError> {
 // ====================================================================
 
 fn id_of(p: &Ptr<dyn Members>) -> String {
-    format!("{}#{}", p.type_info().name, p.uid().id())
+    format!("{}#{:?}", p.type_info().name, p.uid())
 }
 
 /// Call `f` for each settable member of `p`, in declaration order.

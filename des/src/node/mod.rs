@@ -28,10 +28,7 @@ use std::{
     collections::HashMap,
     fmt::{self, Debug},
     marker::PhantomData,
-    sync::{
-        Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicU8, AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex, OnceLock, Weak, atomic::AtomicU8},
 };
 
 use des_sync_utils::RwLock;
@@ -60,50 +57,21 @@ type AnyBox = Box<dyn Any + Send + Sync>;
 /// A pointer to the node, not just some aggreagted object.
 pub type NodePtr = Arc<Node>;
 
-static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 /// Serializes merges, so only one thread ever holds two table locks.
 static MERGE: Mutex<()> = Mutex::new(());
 
 /// The unique identifier for a node
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObjUID {
-    uid: u64,
-    type_name: &'static str,
-}
-
-impl ObjUID {
-    fn new<C>(uid: u64) -> Self {
-        Self {
-            uid,
-            type_name: type_name::<C>(),
-        }
-    }
-
-    /// The numeric id, unique within the process.
-    #[must_use]
-    pub fn id(&self) -> u64 {
-        self.uid
-    }
-
-    /// Name of the object's concrete type (not of the view it was reached
-    /// through). For diagnostics only: the text is not guaranteed stable.
-    #[must_use]
-    pub fn type_name(&self) -> &'static str {
-        self.type_name
-    }
+    pub(crate) node: u32, // The birth node.
+    pub(crate) seq: u32,  // per-node identiy
 }
 
 impl fmt::Debug for ObjUID {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ObjUID({}: {})", self.uid, self.type_name())
+        write!(f, "ObjUID({}.{})", self.node, self.seq)
     }
 }
-impl PartialEq for ObjUID {
-    fn eq(&self, o: &Self) -> bool {
-        self.uid == o.uid
-    }
-}
-impl Eq for ObjUID {}
 
 /// A backlink to enable an `Obj<T>` to find its containing `Ptr<Obj<T>>`.
 /// Uses the UID and a backlink to the node aggregate to get the ref.
@@ -323,6 +291,9 @@ struct Member {
     object: Arc<dyn Object>,
     link: Arc<BackLink>,
     state: AtomicU8,
+
+    ty: TypeId,
+    ty_name: &'static str,
 }
 
 impl Debug for Member {
@@ -333,6 +304,7 @@ impl Debug for Member {
 
 #[derive(Debug, Default)]
 struct Table {
+    next_seq: u32,
     // Aggregation Management
     members: Vec<Arc<Member>>,
     views: HashMap<TypeId, Vec<View>>,
@@ -344,6 +316,7 @@ struct Table {
 /// The Node
 #[derive(Debug, Default)]
 pub struct Node {
+    id: u32,
     table: RwLock<Table>,
     world: Weak<World>,
     exec: Exec,
@@ -374,6 +347,7 @@ impl Node {
     #[must_use]
     pub fn new_in(path: ObjectPath, world: &Arc<World>) -> Arc<Self> {
         Arc::new(Self {
+            id: world.next_node_id(),
             table: RwLock::new(Table {
                 path,
                 ..Default::default()
@@ -382,6 +356,18 @@ impl Node {
             exec: Exec::default(),
             forward: OnceLock::default(),
         })
+    }
+
+    /// The internal node ID
+    #[must_use]
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// The number of attached objects
+    #[must_use]
+    pub fn member_count(&self) -> usize {
+        self.table.read().members.len()
     }
 
     /// A handle to the global scope of this simulation.
@@ -423,6 +409,33 @@ impl Node {
         })
     }
 
+    /// Position among the objects of the same concrete type, in add order (the winner's first after a merge).
+    fn instance_of(self: &Arc<Self>, owner: ObjUID) -> Option<usize> {
+        self.read(|_, t| {
+            let me = t
+                .members
+                .iter()
+                .find(|m| m.link.uid.get() == Some(&owner))?;
+            Some(
+                t.members
+                    .iter()
+                    .take_while(|m| !Arc::ptr_eq(m, me))
+                    .filter(|m| m.ty == me.ty)
+                    .count(),
+            )
+        })
+    }
+
+    fn type_name_of(self: &Arc<Self>, owner: ObjUID) -> Option<&'static str> {
+        self.read(|_, t| {
+            let me = t
+                .members
+                .iter()
+                .find(|m| m.link.uid.get() == Some(&owner))?;
+            Some(me.ty_name)
+        })
+    }
+
     /// Adds a new object to the node
     ///
     /// # Panics
@@ -437,11 +450,11 @@ impl Node {
             Some(me) => me.link.clone(),
             None => Arc::new(BackLink::empty()),
         };
+        assert!(
+            link.uid.get().is_none(),
+            "Me was already initialized: it can belong to one object only"
+        );
 
-        let uid = ObjUID::new::<C>(NEXT_ID.fetch_add(1, Ordering::Relaxed));
-        link.uid
-            .set(uid)
-            .expect("Me was already initialized: it can belong to one object only");
         let obj = Arc::new(value);
 
         // (1.2) Register views locally
@@ -463,6 +476,13 @@ impl Node {
                 continue; // merged while we waited
             }
 
+            let uid = ObjUID {
+                node: cur.id,
+                seq: t.next_seq,
+            };
+            t.next_seq += 1;
+            link.uid.set(uid).expect("illegal state");
+
             // (2.2) Create backlink to newest aggregate (close fn calls)
             *link.node_backlink.lock().unwrap() = Arc::downgrade(&cur);
 
@@ -481,6 +501,9 @@ impl Node {
                 object: r.obj,
                 link,
                 state: AtomicU8::new(STATE_CREATED),
+
+                ty: TypeId::of::<C>(),
+                ty_name: type_name::<C>(),
             }));
 
             // (2.4) Create Ptr
@@ -506,6 +529,8 @@ impl Node {
         if Arc::ptr_eq(&win, &lose) {
             return;
         }
+
+        assert_ne!(win.id, lose.id, "same node id, nodes from different world");
 
         // Decide before touching anything. State only changes inside merge,
         // which MERGE serializes, so this cannot go stale.
@@ -561,6 +586,12 @@ impl Node {
         })
     }
 
+    /// The i-th object of concrete type C. `views[TypeId::of::<C>()]` holds exactly the C objects, because
+    /// `add` registers every object under its own type; so the index agrees with `instance_of`.
+    pub fn get_nth<C: Object>(self: &Arc<Self>, i: usize) -> Option<Ptr<C>> {
+        self.read(|node, t| node.ptr(t.views.get(&TypeId::of::<C>())?.get(i)?))
+    }
+
     /// Gets the first object with a view matching the query.
     pub fn get_first_by<Q: ?Sized + Send + Sync + 'static>(
         self: &Arc<Self>,
@@ -586,7 +617,7 @@ impl Node {
                 .views
                 .get(&TypeId::of::<U>())?
                 .iter()
-                .find(|v| v.owner.uid == owner.uid)?;
+                .find(|v| v.owner == owner)?;
             agg.ptr(v)
         })
     }

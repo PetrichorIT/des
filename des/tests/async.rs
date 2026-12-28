@@ -28,11 +28,11 @@ use tokio::{
 fn quasai_sync_non_blocking() {
     let mut sim = Sim::new(());
     let root = sim
-        .xnode("root")
+        .node("root")
         .attach(QuasaiSyncModule::default())
         .finish();
     let other = sim
-        .xnode("other")
+        .node("other")
         .attach(QuasaiSyncModule::default())
         .finish();
 
@@ -75,7 +75,7 @@ fn worker_task() {
 
     let (tx, rx) = mpsc::channel(32);
     let node = sim
-        .xnode("alice")
+        .node("alice")
         .attach(WorkerTaskNode {
             tx,
             rx: RefCell::new(Some(rx)),
@@ -138,7 +138,7 @@ impl Receiver for WorkerTaskNode {
 fn mutiple_active_tasks() {
     let mut sim = Sim::new(());
     let root = sim
-        .xnode("root")
+        .node("root")
         .attach(MutipleTasksHandler::default())
         .finish();
 
@@ -246,7 +246,7 @@ fn one_node_timers() {
     // des::tracing::init();
 
     let mut sim = Sim::new(());
-    let root = sim.xnode("root").attach(TimerSleepHandler).finish();
+    let root = sim.node("root").attach(TimerSleepHandler).finish();
 
     let handler = root.get_unique::<dyn Receiver>().unwrap();
 
@@ -301,7 +301,7 @@ impl Receiver for TimerSleepHandler {
 #[serial]
 fn one_module_delayed_recv() {
     let mut sim = Sim::new(());
-    let root = sim.xnode("root").attach(TimerSleepHandler).finish();
+    let root = sim.node("root").attach(TimerSleepHandler).finish();
 
     let handler = root.get_unique::<dyn Receiver>().unwrap();
 
@@ -330,8 +330,8 @@ fn one_module_delayed_recv() {
 #[serial]
 fn mutiple_module_delayed_recv() {
     let mut rt = Sim::new(());
-    let a = rt.xnode("a").attach(TimerSleepHandler).finish();
-    let b = rt.xnode("b").attach(TimerSleepHandler).finish();
+    let a = rt.node("a").attach(TimerSleepHandler).finish();
+    let b = rt.node("b").attach(TimerSleepHandler).finish();
 
     let gate_a = a.get_unique::<dyn Receiver>().unwrap();
     let gate_b = b.get_unique::<dyn Receiver>().unwrap();
@@ -378,8 +378,8 @@ fn mutiple_module_delayed_recv() {
 #[serial]
 fn semaphore_in_waiting_task() {
     let mut sim = Sim::new(());
-    let a = sim.xnode("a").attach(SemaphoreModule::default()).finish();
-    let b = sim.xnode("b").attach(SemaphoreModule::default()).finish();
+    let a = sim.node("a").attach(SemaphoreModule::default()).finish();
+    let b = sim.node("b").attach(SemaphoreModule::default()).finish();
 
     let gate_a = a.get_unique::<dyn Receiver>().unwrap();
     let gate_b = b.get_unique::<dyn Receiver>().unwrap();
@@ -457,7 +457,7 @@ impl Receiver for SemaphoreModule {
 #[serial]
 fn async_time_sleep_far_future() {
     let mut sim = Sim::new(());
-    sim.xnode_simple(
+    sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
             assert_eq!(SimTime::now(), 0.0);
@@ -487,7 +487,7 @@ fn async_time_sleep_select() {
     // des::tracing::init();
 
     let mut sim = Sim::new(());
-    sim.xnode_simple(
+    sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
             println!("sleep");
@@ -509,7 +509,7 @@ fn async_time_sleep_select() {
 #[serial]
 fn async_time_sleep_reset() {
     let mut sim = Sim::new(());
-    sim.xnode_simple(
+    sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
             let sleep = time::sleep(Duration::from_secs(5));
@@ -531,7 +531,7 @@ fn async_time_sleep_reset() {
 #[serial]
 fn async_time_timeout() {
     let mut sim = Sim::new(());
-    sim.xnode_simple(
+    sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
             let result: Result<i32, time::error::Elapsed> =
@@ -571,7 +571,7 @@ fn async_time_timeout() {
 #[serial]
 fn async_time_timeout_far_future() {
     let mut sim = Sim::new(());
-    sim.xnode_simple(
+    sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
             // add a sleep to get a nonempty sim
@@ -595,7 +595,7 @@ fn async_time_timeout_far_future() {
 #[serial]
 fn async_time_interval() {
     let mut sim = Sim::new(());
-    sim.xnode_simple(
+    sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
             // (0) No missed ticks
@@ -628,7 +628,7 @@ fn async_time_interval() {
 #[serial]
 fn async_time_interval_missed_tick_behaviour() {
     let mut sim = Sim::new(());
-    sim.xnode_simple(
+    sim.simple_node(
         "burst",
         AsyncObjectHandler::new(|_| async move {
             // (0) No missed ticks
@@ -646,7 +646,7 @@ fn async_time_interval_missed_tick_behaviour() {
         }),
     );
 
-    sim.xnode_simple(
+    sim.simple_node(
         "delay",
         AsyncObjectHandler::new(|_| async move {
             // (0) No missed ticks
@@ -670,7 +670,7 @@ fn async_time_interval_missed_tick_behaviour() {
         }),
     );
 
-    sim.xnode_simple(
+    sim.simple_node(
         "skip",
         AsyncObjectHandler::new(|_| async move {
             // (0) No missed ticks

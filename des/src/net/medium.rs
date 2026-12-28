@@ -53,6 +53,13 @@ pub trait Medium: Any + Send + Sync {
     fn overhears(&self) -> bool {
         false
     }
+
+    /// Whether two endpoints connected to this medium are connected. Used for
+    /// generating topology information and filtering transmission rules.
+    fn is_connected(&self, src: &Endpoint, dst: &Endpoint) -> bool {
+        let _ = (src, dst);
+        true
+    }
 }
 
 //

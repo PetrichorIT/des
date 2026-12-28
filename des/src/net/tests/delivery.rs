@@ -9,8 +9,8 @@ fn unidirectional_receive() {
     let log_a = Log::default();
     let log_b = Log::default();
 
-    let rx_a = sim.xnode_simple("alice", LogReceiver(log_a.clone()));
-    let rx_b = sim.xnode_simple("bob", LogReceiver(log_b.clone()));
+    let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));
+    let rx_b = sim.simple_node("bob", LogReceiver(log_b.clone()));
 
     let ch = sim.channel("chan", InstantTransmission);
     let tx_a = ch.attach(&rx_a).unwrap();
@@ -50,8 +50,8 @@ fn delay_of_medium_is_applied_in_tx() {
     let log_a = Log::default();
     let log_b = Log::default();
 
-    let rx_a = sim.xnode_simple("alice", LogReceiver(log_a.clone()));
-    let rx_b = sim.xnode_simple(
+    let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));
+    let rx_b = sim.simple_node(
         "bob",
         EchoReceiver {
             log: log_b.clone(),
@@ -97,9 +97,9 @@ fn unicast_reaches_only_its_destination() {
     let log_b = Log::default();
     let log_c = Log::default();
 
-    let rx_a = sim.xnode_simple("alice", LogReceiver(log_a.clone()));
-    let rx_b = sim.xnode_simple("bob", LogReceiver(log_b.clone()));
-    let rx_c = sim.xnode_simple("carol", LogReceiver(log_c.clone()));
+    let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));
+    let rx_b = sim.simple_node("bob", LogReceiver(log_b.clone()));
+    let rx_c = sim.simple_node("carol", LogReceiver(log_c.clone()));
 
     let ch = sim.channel("chan", FixedDelay(delay));
     let tx_a = ch.attach(&rx_a).unwrap();
@@ -145,9 +145,9 @@ fn broadcast_reaches_everyone_but_the_sender() {
     let log_b = Log::default();
     let log_c = Log::default();
 
-    let rx_a = sim.xnode_simple("alice", LogReceiver(log_a.clone()));
-    let rx_b = sim.xnode_simple("bob", LogReceiver(log_b.clone()));
-    let rx_c = sim.xnode_simple("carol", LogReceiver(log_c.clone()));
+    let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));
+    let rx_b = sim.simple_node("bob", LogReceiver(log_b.clone()));
+    let rx_c = sim.simple_node("carol", LogReceiver(log_c.clone()));
 
     let ch = sim.channel("chan", FixedDelay(delay));
     let tx_a = ch.attach(&rx_a).unwrap();
@@ -188,8 +188,8 @@ fn broadcast_reaches_everyone_but_the_sender() {
 fn zero_delay_is_not_delivered_inline() {
     let mut sim = Sim::new(());
     let log = Log::default(); // one log for everybody: it records the global order
-    let rx_a = sim.xnode_simple("alice", LogReceiver(log.clone()));
-    let rx_b = sim.xnode_simple(
+    let rx_a = sim.simple_node("alice", LogReceiver(log.clone()));
+    let rx_b = sim.simple_node(
         "bob",
         EchoReceiver {
             log: log.clone(),
@@ -222,7 +222,7 @@ fn reply_chain_advances_one_delay_per_hop_and_ends() {
     const LIMIT: u16 = 20;
     let mut sim = Sim::new(());
     let log = Log::default();
-    let rx_a = sim.xnode_simple(
+    let rx_a = sim.simple_node(
         "alice",
         PingPong {
             log: log.clone(),
@@ -230,7 +230,7 @@ fn reply_chain_advances_one_delay_per_hop_and_ends() {
             limit: LIMIT,
         },
     );
-    let rx_b = sim.xnode_simple(
+    let rx_b = sim.simple_node(
         "bob",
         PingPong {
             log: log.clone(),
@@ -276,7 +276,7 @@ fn reply_chain_advances_one_delay_per_hop_and_ends() {
 fn broadcast_without_peers_succeeds_and_delivers_nothing() {
     let mut sim = Sim::new(());
     let log = Log::default();
-    let rx_a = sim.xnode_simple("alice", LogReceiver(log.clone()));
+    let rx_a = sim.simple_node("alice", LogReceiver(log.clone()));
     let ch = sim.channel("chan", FixedDelay(DELAY));
     let tx_a = ch.attach(&rx_a).unwrap();
     let results = Arc::default();
@@ -299,9 +299,9 @@ fn send_errors_are_reported_to_the_sender() {
     let mut sim = Sim::new(());
     let log_a = Log::default();
     let log_x = Log::default();
-    let rx_a = sim.xnode_simple("alice", LogReceiver(log_a.clone()));
-    let rx_b = sim.xnode_simple("bob", LogReceiver(Log::default()));
-    let rx_x = sim.xnode_simple("xavier", LogReceiver(log_x.clone())); // on another channel
+    let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));
+    let rx_b = sim.simple_node("bob", LogReceiver(Log::default()));
+    let rx_x = sim.simple_node("xavier", LogReceiver(log_x.clone())); // on another channel
 
     let ch = sim.channel("ch0", FixedDelay(DELAY));
     let other = sim.channel("ch1", FixedDelay(DELAY));
@@ -336,8 +336,8 @@ fn send_errors_are_reported_to_the_sender() {
 fn a_detached_sender_gets_removed_and_nothing_is_delivered() {
     let mut sim = Sim::new(());
     let log_b = Log::default();
-    let rx_a = sim.xnode_simple("alice", LogReceiver(Log::default()));
-    let rx_b = sim.xnode_simple("bob", LogReceiver(log_b.clone()));
+    let rx_a = sim.simple_node("alice", LogReceiver(Log::default()));
+    let rx_b = sim.simple_node("bob", LogReceiver(log_b.clone()));
     let ch = sim.channel("chan", FixedDelay(DELAY));
     let tx_a = ch.attach(&rx_a).unwrap();
     let tx_b = ch.attach(&rx_b).unwrap();

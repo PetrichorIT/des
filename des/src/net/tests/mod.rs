@@ -112,9 +112,9 @@ impl<M: Medium + Object> Trio<M> {
         let mut sim = Sim::new(());
         let (log_a, log_b, log_c) = (Log::default(), Log::default(), Log::default());
 
-        let rx_a = sim.xnode_simple("alice", LogReceiver(log_a.clone()));
-        let rx_b = sim.xnode_simple("bob", LogReceiver(log_b.clone()));
-        let rx_c = sim.xnode_simple("carol", LogReceiver(log_c.clone()));
+        let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));
+        let rx_b = sim.simple_node("bob", LogReceiver(log_b.clone()));
+        let rx_c = sim.simple_node("carol", LogReceiver(log_c.clone()));
 
         let ch = sim.channel("trio-chan", medium);
         let tx_a = ch.attach(&rx_a).unwrap();

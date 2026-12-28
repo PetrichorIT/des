@@ -86,14 +86,14 @@ fn scope_regognition() {
 
     with_default(subscriber, || {
         let mut sim = Sim::new(());
-        sim.xnode_simple(
+        sim.simple_node(
             "a",
             AsyncObjectHandler::new(|_| async {
                 tracing::info!("node(a) says(1) at(0s)");
                 tracing::error!("node(a) says(2) at(0s)");
             }),
         );
-        sim.xnode_simple(
+        sim.simple_node(
             "a.b",
             AsyncObjectHandler::new(|_| async {
                 tracing::trace!("node(b) says(1) at(0s)");
@@ -121,7 +121,7 @@ fn time_regognition() {
 
     with_default(subscriber, || {
         let mut sim = Sim::new(());
-        sim.xnode_simple(
+        sim.simple_node(
             "a",
             AsyncObjectHandler::new(|_| async {
                 tracing::info!("node(a) says(1) at(0s)");
@@ -129,7 +129,7 @@ fn time_regognition() {
                 tracing::error!("node(a) says(2) at(5s)");
             }),
         );
-        sim.xnode_simple(
+        sim.simple_node(
             "a.b",
             AsyncObjectHandler::new(|_| async {
                 tracing::trace!("node(b) says(1) at(0s)");
@@ -157,7 +157,7 @@ fn span_regognition() {
 
     with_default(subscriber, || {
         let mut sim = Sim::new(());
-        sim.xnode_simple(
+        sim.simple_node(
             "a",
             AsyncObjectHandler::new(|_| {
                 async {
@@ -166,7 +166,7 @@ fn span_regognition() {
                 .instrument(span!(Level::DEBUG, "my-span", key = 123))
             }),
         );
-        sim.xnode_simple(
+        sim.simple_node(
             "a.b",
             AsyncObjectHandler::new(|_| async {
                 tracing::trace!("node(b) says(1) at(0s)");
@@ -199,7 +199,7 @@ fn multi_span_regognition() {
 
     with_default(subscriber, || {
         let mut sim = Sim::new(());
-        sim.xnode_simple(
+        sim.simple_node(
             "a",
             AsyncObjectHandler::new(|_| {
                 async {
@@ -208,7 +208,7 @@ fn multi_span_regognition() {
                 .instrument(span!(Level::DEBUG, "my-span", key = 123))
             }),
         );
-        sim.xnode_simple(
+        sim.simple_node(
             "a.b",
             AsyncObjectHandler::new(|_| {
                 async {
@@ -239,7 +239,7 @@ fn with_ansi() {
 
     with_default(subscriber, || {
         let mut sim = Sim::new(());
-        sim.xnode_simple(
+        sim.simple_node(
             "a",
             AsyncObjectHandler::new(|_| async { tracing::info!("Hello World!") }),
         );

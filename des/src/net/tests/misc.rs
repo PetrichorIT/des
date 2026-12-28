@@ -32,11 +32,11 @@ fn a_cloned_tx_is_the_same_endpoint() {
 fn a_broadcast_to_a_thousand_endpoints_delivers_999_copies() {
     let mut sim = Sim::new(());
     let (log_sender, log_rest) = (Log::default(), Log::default());
-    let sender = sim.xnode_simple("n0", LogReceiver(log_sender.clone()));
+    let sender = sim.simple_node("n0", LogReceiver(log_sender.clone()));
     let ch = sim.channel("chan", FixedDelay(DELAY));
     let tx = ch.attach(&sender).unwrap();
     for i in 1..1000 {
-        let rx = sim.xnode_simple(&format!("n{i}"), LogReceiver(log_rest.clone()));
+        let rx = sim.simple_node(&format!("n{i}"), LogReceiver(log_rest.clone()));
         ch.attach(&rx).unwrap();
     }
     sender.node().add(SendOnSimStart(

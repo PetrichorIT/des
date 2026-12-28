@@ -47,9 +47,9 @@ impl Object for NopModule {}
 #[should_panic = "cannot create node 'alice', node already exists"]
 fn builder_panic_node_duplicate() {
     let mut sim = Sim::new(());
-    sim.xnode_simple("alice", NopModule);
-    sim.xnode_simple("bob", NopModule);
-    sim.xnode_simple("alice", NopModule);
+    sim.simple_node("alice", NopModule);
+    sim.simple_node("bob", NopModule);
+    sim.simple_node("alice", NopModule);
 }
 
 #[test]
@@ -57,9 +57,9 @@ fn builder_panic_node_duplicate() {
 #[should_panic = "cannot create node 'bob.bombardil', since parent node 'bob' is required, but does not exist"]
 fn builder_panic_missing_parent() {
     let mut sim = Sim::new(());
-    sim.xnode_simple("alice", NopModule);
-    sim.xnode_simple("alice.alicent", NopModule);
-    sim.xnode_simple("bob.bombardil", NopModule);
+    sim.simple_node("alice", NopModule);
+    sim.simple_node("alice.alicent", NopModule);
+    sim.simple_node("bob.bombardil", NopModule);
 }
 
 // #[test]

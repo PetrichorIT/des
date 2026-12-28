@@ -26,9 +26,10 @@ fn eth(mtu: u16) -> Ethernet {
 #[test]
 #[serial]
 fn main() {
-    let (a, b) = (Arc::<Node>::default(), Arc::<Node>::default());
+    let (a, b) = (Node::unnamed(), Node::unnamed());
     let x = a.add(eth(1500));
     let y = b.add(eth(9000));
+
     a.merge(&b);
     a.merge(&b); // no-op
     b.merge(&a); // no-op
@@ -51,7 +52,7 @@ fn main() {
     assert!(wa.upgrade().is_none() && wb.upgrade().is_none()); // no leak
 
     // only a Ptr from the surviving side remains: absorbed shell may go
-    let (a, b) = (Arc::<Node>::default(), Arc::<Node>::default());
+    let (a, b) = (Node::unnamed(), Node::unnamed());
     let x = a.add(eth(1));
     let y = b.add(eth(2));
     a.merge(&b);
@@ -59,31 +60,5 @@ fn main() {
     drop((a, b, y));
     assert_eq!(y_ref.mtu, 2);
 
-    // concurrent merges, adds and lookups
-    // for _ in 0..500 {
-    //     let aggs: Vec<Arc<Node>> = (0..4).map(|_| Default::default()).collect();
-    //     let ptrs: Vec<_> = aggs.iter().map(|a| a.add(eth(100))).collect();
-    //     std::thread::scope(|s| {
-    //         s.spawn(|| {
-    //             aggs[0].merge(&aggs[1]);
-    //             aggs[2].merge(&aggs[0]);
-    //         });
-    //         s.spawn(|| {
-    //             aggs[3].merge(&aggs[2]);
-    //             aggs[1].merge(&aggs[3]);
-    //         });
-    //         s.spawn(|| {
-    //             aggs[1].add(eth(200));
-    //         });
-    //         s.spawn(|| {
-    //             for p in &ptrs {
-    //                 assert!(p.this().is_some());
-    //             }
-    //         });
-    //     });
-    //     for p in &ptrs {
-    //         assert_eq!(p.node().get_all::<Ethernet>().len(), 5);
-    //     }
-    // }
     println!("ok");
 }

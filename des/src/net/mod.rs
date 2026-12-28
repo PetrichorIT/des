@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::{any::Any, sync::atomic::AtomicU64};
 
 use crate::ObjectPath;
-use crate::node::{Node, Object, Ptr};
+use crate::node::{Node, ObjUID, Object, Ptr};
 use crate::world::World;
 use crate::{node::WeakPtr, time::SimTime};
 
@@ -46,6 +46,8 @@ pub enum SendError {
     Closed,
     /// Either the sender or the intended receiver was disconnected.
     Detached,
+    /// The destionation is unreachable,
+    Unreachable,
     /// The destination is not available.
     UnknownDestination,
     /// Rejected by the `Medium::on_send` hook.
@@ -58,15 +60,8 @@ pub enum SendError {
 pub struct SendId(u64);
 
 /// A channel indifier, simulation unique.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-pub struct ChannelId(u32);
-impl ChannelId {
-    /// As index.
-    #[must_use]
-    pub fn index(self) -> u32 {
-        self.0
-    }
-}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ChannelId(ObjUID);
 
 /// Why a copy did not reach its receiver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -88,7 +83,6 @@ pub enum DropReason {
 /// The common channel mechanics.
 #[derive(Debug)]
 pub struct ChannelCore {
-    id: ChannelId,
     ends: Mutex<Ends>,
     next_send: AtomicU64,
     closed: AtomicBool,
@@ -112,9 +106,8 @@ object!(ChannelCore; {
 });
 
 impl ChannelCore {
-    fn new(world: &World) -> Self {
+    fn new() -> Self {
         ChannelCore {
-            id: ChannelId(world.next_channel_id()),
             ends: Mutex::new(Ends {
                 list: Arc::new(Vec::new()),
                 next: 0,
@@ -124,14 +117,19 @@ impl ChannelCore {
         }
     }
 
-    /// The channel ID
-    pub fn id(&self) -> ChannelId {
-        self.id
-    }
-
     /// Whether the channel was closed.
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// The channel endpoints.
+    #[must_use]
+    pub fn endpoints(&self) -> Vec<Endpoint> {
+        self.snapshot()
+            .iter()
+            .filter(|e| e.rx.upgrade().is_some())
+            .map(|v| v.ep)
+            .collect()
     }
 
     fn snapshot(&self) -> Arc<Vec<End>> {
@@ -164,7 +162,7 @@ impl<M: Medium + Object> Channel<M> {
     pub(crate) fn named(path: ObjectPath, medium: M, world: &Arc<World>) -> Channel<M> {
         let node = Node::new_in(path, world);
         let medium = node.add(medium);
-        let core = node.add(ChannelCore::new(&node.world()));
+        let core = node.add(ChannelCore::new());
         world.add(node);
         Channel { core, medium }
     }
@@ -176,6 +174,11 @@ impl<M: Medium + Object> Channel<M> {
 }
 
 impl<M: Medium + ?Sized> Channel<M> {
+    pub(crate) fn from_core(core: Ptr<ChannelCore>) -> Option<Self> {
+        let medium = core.node().get_unique::<M>()?;
+        Some(Channel { core, medium })
+    }
+
     /// Attaches a device that registered `dyn Receiver` as a view.
     ///
     /// # Errors
@@ -206,7 +209,7 @@ impl<M: Medium + ?Sized> Channel<M> {
                 .cloned()
                 .collect(); // prune the dead
             let ep = Endpoint {
-                chan: self.core.id,
+                chan: self.id(),
                 owner: dev.uid(),
                 id: ends.next,
             }; // under the lock: keeps `v` sorted
@@ -261,6 +264,22 @@ impl<M: Medium + ?Sized> Channel<M> {
         true
     }
 
+    /// Both endpoints attached and the medium says `from` reaches `to`.
+    pub fn is_connected(&self, from: &Endpoint, to: &Endpoint) -> bool {
+        from != to
+            && self.core.is_attached(from)
+            && self.core.is_attached(to)
+            && self.medium.is_connected(from, to)
+    }
+
+    /// Endpoints `of` can reach right now (a subset of `peers(of)`), attach order.
+    pub fn reachable(&self, of: &Endpoint) -> Vec<Endpoint> {
+        self.peers(of)
+            .into_iter()
+            .filter(|p| self.medium.is_connected(of, p))
+            .collect()
+    }
+
     /// Provides a type-erased channel handle.
     #[must_use]
     #[allow(clippy::missing_panics_doc)]
@@ -307,8 +326,8 @@ impl<M: ?Sized> Clone for Channel<M> {
 impl<M: ?Sized> fmt::Debug for Channel<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.name() {
-            Some(n) => write!(f, "Channel({:?}, {n})", self.core.id),
-            None => write!(f, "Channel({:?})", self.core.id),
+            Some(n) => write!(f, "Channel({:?}, {n})", self.id()),
+            None => write!(f, "Channel({:?})", self.id()),
         }
     }
 }
@@ -338,7 +357,7 @@ impl<M: ?Sized> Channel<M> {
     /// The channel ID
     #[must_use]
     pub fn id(&self) -> ChannelId {
-        self.core.id
+        ChannelId(self.core.uid())
     }
 
     /// The channel's private node: the medium and the `ChannelCore` live here.
@@ -470,6 +489,11 @@ impl Tx {
 }
 
 impl<M: ?Sized + Medium> Tx<M> {
+    /// Peers this endpoint can reach right now. Empty once detached.
+    pub fn reachable(&self) -> Vec<Endpoint> {
+        self.chan.reachable(&self.me)
+    }
+
     /// Broadcast to every other endpoint. Returns the id of this send.
     ///
     /// # Errors
@@ -502,10 +526,13 @@ impl<M: ?Sized + Medium> Tx<M> {
         if find(&ends, &self.me).is_none() {
             return Err(SendError::Detached);
         }
-        if let Some(d) = dst
-            && (d == self.me || find(&ends, &d).is_none_or(|e| e.rx.upgrade().is_none()))
-        {
-            return Err(SendError::UnknownDestination);
+        if let Some(d) = dst {
+            if !self.chan.medium.is_connected(&self.me, &d) {
+                return Err(SendError::Unreachable);
+            }
+            if d == self.me || find(&ends, &d).is_none_or(|e| e.rx.upgrade().is_none()) {
+                return Err(SendError::UnknownDestination);
+            }
         }
 
         let id = SendId(core.next_send.fetch_add(1, Ordering::Relaxed));
@@ -520,13 +547,17 @@ impl<M: ?Sized + Medium> Tx<M> {
             if e.ep == self.me {
                 return;
             }
+
             let ep = e.ep;
+            if !self.chan.medium.is_connected(&self.me, &ep) {
+                return;
+            }
+
             let chan = self.chan.clone();
             let mut msg = msg.clone();
             let src = self.me;
 
             let Some(rx) = e.rx.upgrade() else {
-                // p.settle(Outcome::Dropped(DropReason::ReceiverGone));
                 return;
             }; // pruned by the next attach
             let delay = self.chan.medium.delay(&self.me, &ep, &mut msg);

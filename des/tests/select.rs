@@ -31,7 +31,7 @@ fn deterministic_branching() {
     // check multiple iterations
     for _ in 0..100 {
         let mut rt = Sim::new(());
-        rt.xnode_simple("root", Main);
+        rt.simple_node("root", Main);
 
         let rt = rt.seeded(123).build();
         let v = rt.run();

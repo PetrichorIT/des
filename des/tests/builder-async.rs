@@ -23,7 +23,7 @@ fn builder_async_fn_quasai_sync() {
     let d2 = done.clone();
 
     let mut sim = Sim::new(());
-    sim.xnode_simple(
+    sim.simple_node(
         "alice",
         AsyncObjectHandler::new(move |_| {
             let d2 = d2.clone();
@@ -45,7 +45,7 @@ fn builder_async_fn_sleep() {
     let t2 = time.clone();
 
     let mut sim = Sim::new(());
-    sim.xnode_simple(
+    sim.simple_node(
         "alice",
         AsyncObjectHandler::new(move |_| {
             let t2 = t2.clone();
@@ -68,7 +68,7 @@ fn builder_async_fn_message_recv() {
     let c2 = counter.clone();
 
     let mut sim = Sim::new(());
-    let alice = sim.xnode_simple(
+    let alice = sim.simple_node(
         "alice",
         AsyncObjectHandler::new(move |mut rx| {
             let c2 = c2.clone();
@@ -140,7 +140,7 @@ fn builder_async_fn_message_recv() {
 #[serial]
 fn builder_async_failable() {
     let mut sim = Sim::new(());
-    sim.xnode_simple(
+    sim.simple_node(
         "alice",
         AsyncObjectHandler::failable(|_| async move {
             if false {
@@ -157,7 +157,7 @@ fn builder_async_failable() {
 #[serial]
 fn builder_async_failable_with_fail() {
     let mut sim = Sim::new(());
-    sim.xnode_simple(
+    sim.simple_node(
         "alice",
         AsyncObjectHandler::failable(|_| async move {
             if true {
@@ -178,7 +178,7 @@ fn builder_async_failable_with_fail() {
 #[serial]
 fn builder_async_no_join() {
     let mut sim = Sim::new(());
-    sim.xnode_simple(
+    sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move { std::future::pending().await }),
     );
@@ -190,7 +190,7 @@ fn builder_async_no_join() {
 #[serial]
 fn builder_async_require_join() {
     let mut sim = Sim::new(());
-    sim.xnode_simple(
+    sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move { std::future::pending().await }).require_join(),
     );

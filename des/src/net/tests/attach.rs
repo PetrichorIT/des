@@ -6,8 +6,8 @@ use super::*;
 fn one_device_attached_twice_has_two_independent_endpoints() {
     let mut sim = Sim::new(());
     let (log_a, log_b) = (Log::default(), Log::default());
-    let rx_a = sim.xnode_simple("alice", LogReceiver(log_a.clone()));
-    let rx_b = sim.xnode_simple("bob", LogReceiver(log_b.clone()));
+    let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));
+    let rx_b = sim.simple_node("bob", LogReceiver(log_b.clone()));
     let ch = sim.channel("chan", FixedDelay(DELAY));
     let tx_a1 = ch.attach(&rx_a).unwrap();
     let tx_a2 = ch.attach(&rx_a).unwrap();
@@ -38,9 +38,9 @@ fn one_device_attached_twice_has_two_independent_endpoints() {
 fn one_device_on_two_channels_has_no_crosstalk() {
     let mut sim = Sim::new(());
     let (log_a, log_b, log_c) = (Log::default(), Log::default(), Log::default());
-    let rx_a = sim.xnode_simple("alice", LogReceiver(log_a.clone()));
-    let rx_b = sim.xnode_simple("bob", LogReceiver(log_b.clone()));
-    let rx_c = sim.xnode_simple("carol", LogReceiver(log_c.clone()));
+    let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));
+    let rx_b = sim.simple_node("bob", LogReceiver(log_b.clone()));
+    let rx_c = sim.simple_node("carol", LogReceiver(log_c.clone()));
     let (ch1, ch2) = (
         sim.channel("ch1", FixedDelay(DELAY)),
         sim.channel("ch2", FixedDelay(DELAY)),
@@ -90,15 +90,15 @@ fn a_pointer_to_a_trait_view_can_be_attached() {
 fn detaching_from_inside_receive() {
     let mut sim = Sim::new(());
     let (log_a, log_b, log_c) = (Log::default(), Log::default(), Log::default());
-    let rx_a = sim.xnode_simple("alice", LogReceiver(log_a.clone()));
-    let rx_b = sim.xnode_simple(
+    let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));
+    let rx_b = sim.simple_node(
         "bob",
         LeaveOnReceive {
             log: log_b.clone(),
             tx: OnceLock::new(),
         },
     );
-    let rx_c = sim.xnode_simple("carol", LogReceiver(log_c.clone()));
+    let rx_c = sim.simple_node("carol", LogReceiver(log_c.clone()));
     let ch = sim.channel("chan", FixedDelay(DELAY));
     let tx_a = ch.attach(&rx_a).unwrap();
     let tx_b = ch.attach(&rx_b).unwrap();

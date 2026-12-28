@@ -13,7 +13,7 @@ fn dispatch_custom_fn_in_related_handler() {
     let mut sim = Sim::new(());
 
     let _ = sim
-        .xnode("a")
+        .node("a")
         .attach(CalledHandler(Cell::new(false)))
         .attach(CallingHandler)
         .finish();
@@ -48,7 +48,7 @@ fn multi_dispatch() {
     let mut sim = Sim::new(());
 
     let _ = sim
-        .xnode("a")
+        .node("a")
         .attach(CalledHandler(Cell::new(false)))
         .attach(CalledHandler(Cell::new(false)))
         .attach(MultiCallingHandler)
@@ -78,7 +78,7 @@ fn dispatch_direct() {
     let mut sim = Sim::new(());
 
     let _ = sim
-        .xnode("a")
+        .node("a")
         .attach(CalledHandler(Cell::new(false)))
         .attach(CallingHandlerDirect)
         .finish();
@@ -92,7 +92,7 @@ impl Object for CallingHandlerDirect {
         current()
             .get_unique::<CalledHandler>()
             .unwrap()
-            .execute(|h| h.do_set_bool())
+            .do_set_bool()
     }
 }
 
@@ -102,7 +102,7 @@ fn multi_dispatch_direct() {
     let mut sim = Sim::new(());
 
     let _ = sim
-        .xnode("a")
+        .node("a")
         .attach(CalledHandler(Cell::new(false)))
         .attach(CalledHandler(Cell::new(false)))
         .attach(MultiCallingHandlerDirect)
@@ -117,7 +117,7 @@ impl Object for MultiCallingHandlerDirect {
         current()
             .get_all::<CalledHandler>()
             .iter()
-            .for_each(|h| h.execute(|h| h.do_set_bool()));
+            .for_each(|h| h.do_set_bool());
     }
 }
 
@@ -127,7 +127,7 @@ fn stacked_in_stacked() {
     let mut sim = Sim::new(());
 
     let _ = sim
-        .xnode("a")
+        .node("a")
         .attach(CalledHandler(Cell::new(false)))
         .attach(Stacked("first", Some("second")))
         .attach(Stacked("second", Some("third")))
@@ -152,12 +152,12 @@ impl Stacked {
             current()
                 .get_first_by::<Stacked>(|v| v.0 == *next)
                 .unwrap()
-                .execute(|h| h.do_something())
+                .do_something()
         } else {
             current()
                 .get_unique::<CalledHandler>()
                 .unwrap()
-                .execute(|h| h.do_set_bool());
+                .do_set_bool();
         }
     }
 }

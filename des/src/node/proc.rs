@@ -54,7 +54,7 @@ use tokio::{
 };
 
 use crate::{
-    node::{Me, ObjUID, Object, Ptr, WeakPtr},
+    node::{Me, Object, Ptr, WeakPtr},
     runtime::{NetEvents, NodeEvent, NodeEventKind},
     time::{Driver, SimTime, TimerSlot},
 };
@@ -108,8 +108,6 @@ impl Exec {
         }
 
         if g.is_none() {
-            println!("[*] initializing tokio rt");
-
             // `event_interval(MAX)`: a drain runs every ready task before it looks at its own future again.
 
             let rt = if cfg!(test) {
@@ -247,14 +245,13 @@ impl Drop for DrainGuard {
 }
 
 impl Node {
-    /// Returns the initiating event
-    pub fn initator(&self) -> Initiator {
+    /// Returns the initiating event, if the node is active.
+    pub fn initator(&self) -> Option<Initiator> {
         self.exec
             .initiator
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
-            .expect("no init") // TODO: change API
     }
 
     /// Spawn a future on this node's runtime, creating the runtime on first use. The
@@ -449,15 +446,6 @@ impl<T: ?Sized + Send + Sync + 'static> Ptr<T> {
             .world()
             .schedule_activation(self.clone(), time, activation);
     }
-
-    /// Direct call to the resposible handler
-    pub fn execute<R>(&self, activation: impl FnOnce(Ptr<T>) -> R + Send + 'static) -> R {
-        assert!(Node::current().same(&self.node()));
-
-        let ptr = self.clone();
-        self.agg
-            .handle_direct_activation(self.owner, move || activation(ptr))
-    }
 }
 
 // # Main API
@@ -468,8 +456,6 @@ impl Node {
         owner: WeakPtr<dyn Object>,
         f: impl FnOnce(),
     ) {
-        println!("######");
-
         let guard = NodeActiveGuard::activate(self, Initiator::Object(owner));
 
         self.rt_dispatch(&guard, || {
@@ -477,14 +463,6 @@ impl Node {
         });
 
         self.finish(guard);
-    }
-
-    fn handle_direct_activation<R>(
-        &self,
-        _owner: ObjUID,
-        f: impl FnOnce() -> R + Send + 'static,
-    ) -> R {
-        f() // TODO: discuss whether this API is needed anymore
     }
 }
 

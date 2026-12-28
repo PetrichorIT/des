@@ -3,8 +3,8 @@ use super::*;
 fn relay(spawned: bool, medium_delay: Option<Duration>) -> (Log, Duration) {
     let mut sim = Sim::new(());
     let log_c = Log::default();
-    let rx_a = sim.xnode_simple("alice", LogReceiver(Log::default()));
-    let rx_b = sim.xnode_simple(
+    let rx_a = sim.simple_node("alice", LogReceiver(Log::default()));
+    let rx_b = sim.simple_node(
         "bob",
         Forward {
             tx: OnceLock::new(),
@@ -12,7 +12,7 @@ fn relay(spawned: bool, medium_delay: Option<Duration>) -> (Log, Duration) {
             spawned,
         },
     );
-    let rx_c = sim.xnode_simple("carol", LogReceiver(log_c.clone()));
+    let rx_c = sim.simple_node("carol", LogReceiver(log_c.clone()));
     let (tx_a, tx_b, tx_c);
     let delay = medium_delay.unwrap_or(Duration::ZERO);
     let ch = if medium_delay.is_some() {
@@ -69,9 +69,9 @@ fn a_zero_delay_relay_is_fifo_with_and_without_a_task() {
 fn a_mailbox_task_wakes_at_delivery_not_at_send() {
     let mut sim = Sim::new(());
     let log_b = Log::default();
-    let rx_a = sim.xnode_simple("alice", LogReceiver(Log::default()));
+    let rx_a = sim.simple_node("alice", LogReceiver(Log::default()));
     let (mtx, mrx) = tokio::sync::mpsc::unbounded_channel();
-    let rx_b = sim.xnode_simple(
+    let rx_b = sim.simple_node(
         "bob",
         Mailbox {
             tx: mtx,

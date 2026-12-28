@@ -24,7 +24,7 @@ pub use self::exec::{fail, report};
 #[derive(Debug, Default)]
 pub struct World {
     nodes: Mutex<Vec<NodePtr>>,
-    channel_id: AtomicU32,
+    node_id: AtomicU32,
 
     dir: Mutex<Option<PathBuf>>,
     default_unwind_behaviour: Mutex<UnwindBehaviour>,
@@ -38,12 +38,13 @@ thread_local! {
 
 impl World {
     /// Retrieves the world instance.
+    #[must_use]
     pub fn current() -> Arc<World> {
         CURRENT.with(|c| c.get_or_init(Arc::default).clone())
     }
 
-    pub(crate) fn next_channel_id(&self) -> u32 {
-        self.channel_id.fetch_add(1, Ordering::SeqCst)
+    pub(crate) fn next_node_id(&self) -> u32 {
+        self.node_id.fetch_add(1, Ordering::SeqCst)
     }
 
     pub(crate) fn set_output_dir(&self, dir: PathBuf) {
@@ -129,6 +130,6 @@ impl World {
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
         *self.dir.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        self.channel_id.store(0, Ordering::SeqCst);
+        self.node_id.store(0, Ordering::SeqCst);
     }
 }
