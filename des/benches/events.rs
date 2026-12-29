@@ -92,7 +92,7 @@ struct World {
 
 fn world(nodes: usize) -> World {
     let hits = Arc::new(AtomicU64::new(0));
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let cells = (0..nodes)
         .map(|i| add_cell(&mut sim, &format!("n{i}"), &hits))
         .collect();

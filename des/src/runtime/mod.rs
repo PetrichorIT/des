@@ -31,7 +31,7 @@ pub mod handlers;
 pub(crate) use exec::*;
 
 pub use self::builder::*;
-pub use self::event::{EventSink, SimLifecycle};
+pub use self::event::EventSink;
 pub use self::events::*;
 
 pub(crate) const FT_CQUEUE: bool = cfg!(feature = "cqueue");
@@ -56,19 +56,13 @@ pub(crate) const SYM_CROSSMARK: char = '\u{02df}';
 /// # Examples
 ///
 /// TODO
-pub struct Sim<A = ()> {
-    /// A inner field of a network simulation that can be used to attach
-    /// custom lifetime handlers to a simulation
-    pub inner: A,
-
+pub struct Sim {
     /// The profiler for the simulation.
     pub profiler: Profiler<NetEvents>,
 
     pub(crate) error: Vec<Error>,
 
-    world: Arc<World>,
-    #[allow(unused)]
-    guard: WorldEnterGuard,
+    world: WorldEnterGuard,
 
     future_event_set: FutureEventSet<NetEvents>,
     param: RunParameters,
@@ -88,7 +82,7 @@ enum State {
     Running,
 }
 
-impl<A: SimLifecycle> Sim<A> {
+impl Sim {
     ///
     /// Returns the number of events that were dispatched on this [`Sim`] instance.
     ///
@@ -138,7 +132,7 @@ impl<A: SimLifecycle> Sim<A> {
     ///
     /// ```
     /// use des::prelude::*;
-    /// let sim = Sim::new(());
+    /// let sim = Sim::new();
     /// /* ... */
     ///
     /// let result = sim.build().run().assert_no_err();
@@ -156,7 +150,7 @@ impl<A: SimLifecycle> Sim<A> {
     /// # Panics
     ///
     /// This function panics if the simulation has not been started.
-    pub fn run(mut self) -> RuntimeResult<A> {
+    pub fn run(mut self) -> RuntimeResult {
         assert_eq!(
             self.param.state,
             State::Ready,
@@ -295,7 +289,7 @@ impl<A: SimLifecycle> Sim<A> {
     ///
     /// This function panics if the runtime is has not yet been started.
     #[allow(unused_mut)]
-    pub fn finish(mut self) -> RuntimeResult<A> {
+    pub fn finish(mut self) -> RuntimeResult {
         assert_eq!(
             self.param.state,
             State::Running,
@@ -408,13 +402,13 @@ impl<A: SimLifecycle> Sim<A> {
     }
 }
 
-impl<A> Sim<A> {
+impl Sim {
     /// Creates a new network simulation, with an inner application `A`.
     ///
     /// This allready binds the simulation globals to this instance.
     #[allow(clippy::new_ret_no_self)]
-    pub fn new(inner: A) -> SimBuilder<A> {
-        SimBuilder::new(inner)
+    pub fn new() -> SimBuilder {
+        SimBuilder::new()
     }
 
     /// Sets the output directory for this simulation.
@@ -429,7 +423,7 @@ impl<A> Sim<A> {
     }
 }
 
-impl<A> Deref for Sim<A> {
+impl Deref for Sim {
     type Target = World;
     fn deref(&self) -> &Self::Target {
         &self.world
@@ -437,23 +431,20 @@ impl<A> Deref for Sim<A> {
 }
 
 #[allow(clippy::missing_fields_in_debug)]
-impl<A: Debug> Debug for Sim<A> {
+impl Debug for Sim {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Sim")
-            .field("inner", &self.inner)
-            .field("nodes", &self.nodes())
-            .finish()
+        f.debug_struct("Sim").field("nodes", &self.nodes()).finish()
     }
 }
 
-impl<A> Drop for Sim<A> {
+impl Drop for Sim {
     fn drop(&mut self) {
         self.world.clear();
-        World::current().clear();
+        // statics are clead if enter guard is dropped
     }
 }
 
-impl<A: SimLifecycle> Sim<A> {
+impl Sim {
     fn at_sim_start(&mut self) -> Result<(), Failure> {
         set_hook(Box::new(panic_hook));
 
@@ -470,14 +461,10 @@ impl<A: SimLifecycle> Sim<A> {
             node.world().exec.finish_non_exclusive(self)?;
         }
 
-        A::at_sim_start(self)?;
-
         Ok(())
     }
 
     fn at_sim_end(&mut self) -> Result<(), Failure> {
-        A::at_sim_end(self)?;
-
         let mut error = Vec::new();
         mem::swap(&mut error, &mut self.error);
 
@@ -509,7 +496,7 @@ impl<A: SimLifecycle> Sim<A> {
     }
 }
 
-impl<A: SimLifecycle> Sim<A> {
+impl Sim {
     /// TODO: Doc
     pub fn schedule_message_to(
         &mut self,

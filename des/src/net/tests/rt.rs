@@ -1,7 +1,7 @@
 use super::*;
 
 fn relay(spawned: bool, medium_delay: Option<Duration>) -> (Log, Duration) {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let log_c = Log::default();
     let rx_a = sim.simple_node("alice", LogReceiver(Log::default()));
     let rx_b = sim.simple_node(
@@ -67,7 +67,7 @@ fn a_zero_delay_relay_is_fifo_with_and_without_a_task() {
 #[test]
 #[serial]
 fn a_mailbox_task_wakes_at_delivery_not_at_send() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let log_b = Log::default();
     let rx_a = sim.simple_node("alice", LogReceiver(Log::default()));
     let (mtx, mrx) = tokio::sync::mpsc::unbounded_channel();

@@ -2,12 +2,7 @@ use std::{iter::once, sync::Arc};
 
 use des_sync_utils::Mutex;
 
-use crate::{
-    Error, Failure, Sim,
-    node::Node,
-    runtime::{NetEvents, SimLifecycle},
-    time::SimTime,
-};
+use crate::{Error, Failure, Sim, node::Node, runtime::NetEvents, time::SimTime};
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct EventExecutionContext {
@@ -54,10 +49,7 @@ impl EventExecutionContext {
 }
 
 impl EventExecutionContext {
-    pub(crate) fn finish_non_exclusive<A: SimLifecycle>(
-        &self,
-        rt: &mut Sim<A>,
-    ) -> Result<(), Failure> {
+    pub(crate) fn finish_non_exclusive(&self, rt: &mut Sim) -> Result<(), Failure> {
         assert!(Node::try_current().is_none());
         let mut ctx = self.inner.lock();
 

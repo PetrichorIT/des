@@ -6,7 +6,7 @@ use super::*;
 #[test]
 #[serial]
 fn one_device_attached_twice_has_two_independent_endpoints() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let (log_a, log_b) = (Log::default(), Log::default());
     let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));
     let rx_b = sim.simple_node("bob", LogReceiver(log_b.clone()));
@@ -38,7 +38,7 @@ fn one_device_attached_twice_has_two_independent_endpoints() {
 #[test]
 #[serial]
 fn one_device_on_two_channels_has_no_crosstalk() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let (log_a, log_b, log_c) = (Log::default(), Log::default(), Log::default());
     let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));
     let rx_b = sim.simple_node("bob", LogReceiver(log_b.clone()));
@@ -91,7 +91,7 @@ fn a_pointer_to_a_trait_view_can_be_attached() {
 #[test]
 #[serial]
 fn detaching_from_inside_receive() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let (log_a, log_b, log_c) = (Log::default(), Log::default(), Log::default());
     let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));
     let rx_b = sim.simple_node(

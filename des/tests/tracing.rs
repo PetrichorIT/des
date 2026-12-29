@@ -82,7 +82,7 @@ fn scope_regognition() {
         .finish();
 
     with_default(subscriber, || {
-        let mut sim = Sim::new(());
+        let mut sim = Sim::new();
         sim.simple_node(
             "a",
             AsyncObjectHandler::new(|_| async {
@@ -117,7 +117,7 @@ fn time_regognition() {
         .finish();
 
     with_default(subscriber, || {
-        let mut sim = Sim::new(());
+        let mut sim = Sim::new();
         sim.simple_node(
             "a",
             AsyncObjectHandler::new(|_| async {
@@ -153,7 +153,7 @@ fn span_regognition() {
         .finish();
 
     with_default(subscriber, || {
-        let mut sim = Sim::new(());
+        let mut sim = Sim::new();
         sim.simple_node(
             "a",
             AsyncObjectHandler::new(|_| {
@@ -195,7 +195,7 @@ fn multi_span_regognition() {
         .finish();
 
     with_default(subscriber, || {
-        let mut sim = Sim::new(());
+        let mut sim = Sim::new();
         sim.simple_node(
             "a",
             AsyncObjectHandler::new(|_| {
@@ -235,7 +235,7 @@ fn with_ansi() {
         .finish();
 
     with_default(subscriber, || {
-        let mut sim = Sim::new(());
+        let mut sim = Sim::new();
         sim.simple_node(
             "a",
             AsyncObjectHandler::new(|_| async { tracing::info!("Hello World!") }),

@@ -3,9 +3,6 @@ use crate::{Sim, runtime::NetEvents, time::SimTime};
 mod event_set;
 pub(crate) use event_set::*;
 
-mod types;
-pub use types::*;
-
 /// A trait describing a sink for events, usually the future event set of the runtime.
 #[allow(unused)]
 pub trait EventSink<E> {
@@ -13,7 +10,7 @@ pub trait EventSink<E> {
     fn add(&mut self, event: E, time: SimTime);
 }
 
-impl<A: SimLifecycle> EventSink<NetEvents> for Sim<A> {
+impl EventSink<NetEvents> for Sim {
     fn add(&mut self, event: NetEvents, time: SimTime) {
         self.add_event(event, time);
     }

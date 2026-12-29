@@ -5,7 +5,7 @@ use super::*;
 #[test]
 #[serial]
 fn unidirectional_receive() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let log_a = Log::default();
     let log_b = Log::default();
 
@@ -46,7 +46,7 @@ fn unidirectional_receive() {
 #[serial]
 fn delay_of_medium_is_applied_in_tx() {
     let delay = Duration::from_micros(250);
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let log_a = Log::default();
     let log_b = Log::default();
 
@@ -92,7 +92,7 @@ fn delay_of_medium_is_applied_in_tx() {
 #[serial]
 fn unicast_reaches_only_its_destination() {
     let delay = Duration::from_micros(250);
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let log_a = Log::default();
     let log_b = Log::default();
     let log_c = Log::default();
@@ -140,7 +140,7 @@ fn unicast_reaches_only_its_destination() {
 #[serial]
 fn broadcast_reaches_everyone_but_the_sender() {
     let delay = Duration::from_micros(250);
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let log_a = Log::default();
     let log_b = Log::default();
     let log_c = Log::default();
@@ -186,7 +186,7 @@ fn broadcast_reaches_everyone_but_the_sender() {
 #[test]
 #[serial]
 fn zero_delay_is_not_delivered_inline() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let log = Log::default(); // one log for everybody: it records the global order
     let rx_a = sim.simple_node("alice", LogReceiver(log.clone()));
     let rx_b = sim.simple_node(
@@ -220,7 +220,7 @@ fn zero_delay_is_not_delivered_inline() {
 #[serial]
 fn reply_chain_advances_one_delay_per_hop_and_ends() {
     const LIMIT: u16 = 20;
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let log = Log::default();
     let rx_a = sim.simple_node(
         "alice",
@@ -274,7 +274,7 @@ fn reply_chain_advances_one_delay_per_hop_and_ends() {
 #[test]
 #[serial]
 fn broadcast_without_peers_succeeds_and_delivers_nothing() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let log = Log::default();
     let rx_a = sim.simple_node("alice", LogReceiver(log.clone()));
     let ch = sim.channel("chan", FixedDelay(DELAY));
@@ -296,7 +296,7 @@ fn broadcast_without_peers_succeeds_and_delivers_nothing() {
 #[test]
 #[serial]
 fn send_errors_are_reported_to_the_sender() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let log_a = Log::default();
     let log_x = Log::default();
     let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));
@@ -334,7 +334,7 @@ fn send_errors_are_reported_to_the_sender() {
 #[test]
 #[serial]
 fn a_detached_sender_gets_removed_and_nothing_is_delivered() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let log_b = Log::default();
     let rx_a = sim.simple_node("alice", LogReceiver(Log::default()));
     let rx_b = sim.simple_node("bob", LogReceiver(log_b.clone()));

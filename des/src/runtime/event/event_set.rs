@@ -112,7 +112,7 @@ mod default_impl {
             self.heap.len()
         }
 
-        pub(crate) fn new_with(options: &Builder) -> Self {
+        pub(crate) fn new_with(options: &crate::SimBuilder) -> Self {
             Self {
                 heap: BinaryHeap::with_capacity(64),
                 zero_queue: VecDeque::with_capacity(32),
@@ -191,7 +191,7 @@ mod cqueue_impl {
             self.inner.is_empty()
         }
 
-        pub(crate) fn new_with<A>(options: &crate::SimBuilder<A>) -> Self {
+        pub(crate) fn new_with(options: &crate::SimBuilder) -> Self {
             Self {
                 inner: CQueue::new(options.cqueue_num_buckets, options.cqueue_bucket_timespan),
             }

@@ -22,7 +22,7 @@ impl Receiver for PanicAtHandle {
 #[serial]
 #[test]
 fn catch_panic_at_handle_message() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let handler = sim.simple_node("alice", PanicAtHandle);
 
     let mut rt = sim.seeded(123).build();
@@ -42,7 +42,7 @@ impl Object for PanicAtSimStart {
 #[serial]
 #[test]
 fn catch_panic_at_sim_start() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let _handler = sim.simple_node("alice", PanicAtSimStart);
 
     let rt = sim.seeded(123).build();
@@ -59,7 +59,7 @@ impl Object for PanicAtSimEnd {
 #[serial]
 #[test]
 fn catch_panic_at_sim_end() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let _handler = sim.simple_node("alice", PanicAtSimEnd);
 
     let rt = sim.seeded(123).build();
@@ -82,7 +82,7 @@ impl Receiver for SimPanicAtHandle {
 #[serial]
 #[test]
 fn unwind_sim_panic_at_handle_message() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let handler = sim.simple_node("alice", SimPanicAtHandle);
 
     let mut rt = sim.seeded(123).build();
@@ -105,7 +105,7 @@ impl Object for SimPanicAtSimStart {
 #[serial]
 #[test]
 fn unwind_sim_panic_at_sim_start() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let _handler = sim.simple_node("alice", SimPanicAtSimStart);
 
     let rt = sim.seeded(123).build();
@@ -127,7 +127,7 @@ impl Object for SimPanicAtSimEnd {
 #[serial]
 #[test]
 fn unwind_sim_panic_at_sim_end() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let _handler = sim.simple_node("alice", SimPanicAtSimEnd);
 
     let rt = sim.seeded(123).build();
@@ -155,7 +155,7 @@ impl Receiver for PanicWithUnwindAllways {
 #[serial]
 #[test]
 fn unwind_behaviour_unwind_always_panics() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let handler = sim.simple_node("alice", PanicWithUnwindAllways);
 
     let mut rt = sim.seeded(123).build();
@@ -184,7 +184,7 @@ fn unwind_behaviour_unwind_always_panics() {
 // fn unwind_and_restart() -> Result<(), Failure> {
 //     // des::tracing::init();
 //
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.node("alice", PanicAtRecvWithRestart);
 //     sim.node(
 //         "bob",
@@ -206,7 +206,7 @@ fn unwind_behaviour_unwind_always_panics() {
 #[serial]
 #[test]
 fn task_panic_unobserved() -> Result<(), Failure> {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     sim.set_default_unwind_behavior(UnwindBehaviour {
         ignore_panics: true,
         ..Default::default()
@@ -237,7 +237,7 @@ fn task_panic_unobserved() -> Result<(), Failure> {
 #[serial]
 #[test]
 fn task_panic_will_only_report() -> Result<(), Failure> {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
@@ -263,7 +263,7 @@ fn task_panic_will_only_report() -> Result<(), Failure> {
 #[serial]
 #[test]
 fn task_spawned_panic_will_crash() -> Result<(), Failure> {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     sim.set_default_unwind_behavior(UnwindBehaviour {
         on_panic_abort: true,
         ..Default::default()
@@ -293,7 +293,7 @@ fn task_spawned_panic_will_crash() -> Result<(), Failure> {
 #[serial]
 #[test]
 fn task_async_handler_panic_will_crash() -> Result<(), Failure> {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     sim.set_default_unwind_behavior(UnwindBehaviour {
         on_panic_abort: true,
         ..Default::default()

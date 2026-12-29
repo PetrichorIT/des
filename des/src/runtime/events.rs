@@ -1,7 +1,6 @@
 use crate::{
     Failure, Sim,
     node::{Node, NodePtr, Object, WeakPtr},
-    runtime::event::SimLifecycle,
 };
 use std::{fmt::Debug, sync::Arc};
 
@@ -21,7 +20,7 @@ impl NetEvents {
     /// # Errors
     ///
     /// Errors that may occur during the handling of the network event.
-    pub fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
+    pub fn handle(self, rt: &mut Sim) -> Result<(), Failure> {
         match self {
             Self::HandlerActivationEvent(event) => event.handle(rt),
             Self::NodeEvent(event) => event.handle(rt),
@@ -47,7 +46,7 @@ pub struct HandlerActivationEvent {
 }
 
 impl HandlerActivationEvent {
-    fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
+    fn handle(self, rt: &mut Sim) -> Result<(), Failure> {
         self.node
             .handle_activation(self.handler, self.activation_fn);
         self.node.world().exec.finish_non_exclusive(rt)
@@ -78,7 +77,7 @@ pub enum NodeEventKind {
 }
 
 impl NodeEvent {
-    fn handle<A: SimLifecycle>(self, rt: &mut Sim<A>) -> Result<(), Failure> {
+    fn handle(self, rt: &mut Sim) -> Result<(), Failure> {
         self.node.handle_node_scope(self.kind);
         self.node.world().exec.finish_non_exclusive(rt)
     }

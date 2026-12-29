@@ -138,6 +138,13 @@ impl World {
         }
     }
 
+    /// Without fallback.
+    #[must_use]
+    #[doc(hidden)]
+    pub fn try_current_no_fallback() -> Option<Arc<World>> {
+        CURRENT.try_with(|c| c.borrow().clone()).ok().flatten()
+    }
+
     fn register(self: &Arc<World>) {
         let mut active = ALL_WORLDS.write().unwrap_or_else(PoisonError::into_inner);
         active.retain(|e| e.world.strong_count() > 0);

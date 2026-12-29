@@ -10,7 +10,7 @@ use serial_test::serial;
 #[test]
 #[serial]
 fn dispatch_custom_fn_in_related_handler() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
 
     let _ = sim
         .node("a")
@@ -45,7 +45,7 @@ impl Object for CallingHandler {
 #[test]
 #[serial]
 fn multi_dispatch() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
 
     let _ = sim
         .node("a")
@@ -75,7 +75,7 @@ impl Object for MultiCallingHandler {
 #[test]
 #[serial]
 fn dispatch_direct() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
 
     let _ = sim
         .node("a")
@@ -99,7 +99,7 @@ impl Object for CallingHandlerDirect {
 #[test]
 #[serial]
 fn multi_dispatch_direct() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
 
     let _ = sim
         .node("a")
@@ -124,7 +124,7 @@ impl Object for MultiCallingHandlerDirect {
 #[test]
 #[serial]
 fn stacked_in_stacked() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
 
     let _ = sim
         .node("a")
@@ -161,65 +161,3 @@ impl Stacked {
         }
     }
 }
-
-//
-// # Self Ptr
-//
-//
-// #[test]
-// #[serial]
-// fn self_ptr_if_self_active() {
-//     let mut sim = Sim::new(());
-//
-//     let _ = sim.xnode_simple("a", FindSelfPtrViaShared(123));
-//     let _ = sim.max_itr(100).build().run().assert_no_err();
-// }
-//
-// struct FindSelfPtrViaShared(usize);
-//
-// impl Object for FindSelfPtrViaShared {
-//     fn at_sim_start(&mut self, ctx: des::prelude::ProcessingCtx) {
-//         ctx.dispatch_message("", Message::default());
-//     }
-//
-//     fn receive(&self, _: des::prelude::ProcessingCtx, _: Message) -> Result<(), des::Error> {
-//         let ptr = self.as_ptr();
-//         assert_eq!(ptr.0, self.0);
-//         Ok(())
-//     }
-// }
-//
-// #[test]
-// #[serial]
-// fn self_ptr_if_node_active() {
-//     let mut sim = Sim::new(());
-//
-//     let _ = sim
-//         .xnode("a")
-//         .attach("other", FindSelfPtrOtherActive(456).into())
-//         .attach("init", FindSelfPtrOtherActiveInitiator.into())
-//         .finish();
-//     let _ = sim.max_itr(100).build().run().assert_no_err();
-// }
-//
-// struct FindSelfPtrOtherActiveInitiator;
-// impl Handler for FindSelfPtrOtherActiveInitiator {
-//     fn at_sim_start(&mut self, ctx: des::prelude::ProcessingCtx) {
-//         ctx.dispatch_message("init", Message::default());
-//     }
-//
-//     fn receive(&self, ctx: des::prelude::ProcessingCtx, _: Message) -> Result<(), des::Error> {
-//         ctx.get_object::<FindSelfPtrOtherActive>().unwrap().find();
-//         Ok(())
-//     }
-// }
-//
-// struct FindSelfPtrOtherActive(usize);
-//
-// impl Handler for FindSelfPtrOtherActive {}
-// impl FindSelfPtrOtherActive {
-//     fn find(&self) {
-//         let ptr = self.as_ptr();
-//         assert_eq!(ptr.0, self.0);
-//     }
-// }

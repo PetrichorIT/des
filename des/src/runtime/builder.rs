@@ -41,7 +41,7 @@ use crate::{
 /// fn build_node(ctx: ModuleContext, module_impl: impl Module) -> ModuleRef;
 /// ```
 #[must_use]
-pub struct SimBuilder<A = ()> {
+pub struct SimBuilder {
     quiet: bool,
     limit: RuntimeLimit,
     start_time: SimTime,
@@ -51,16 +51,13 @@ pub struct SimBuilder<A = ()> {
     #[cfg(feature = "cqueue")]
     pub(super) cqueue_bucket_timespan: Duration,
 
-    app: A,
-    world: Arc<World>,
-    guard: WorldEnterGuard,
+    world: WorldEnterGuard,
 }
 
-impl<A> SimBuilder<A> {
+impl SimBuilder {
     /// Creates a new simulation builder with the given application.
-    pub fn new(app: A) -> Self {
-        let world = Arc::new(World::default());
-        let guard = world.enter_guard();
+    pub fn new() -> Self {
+        let world = Arc::new(World::default()).enter_guard();
 
         SimBuilder {
             quiet: false,
@@ -72,9 +69,7 @@ impl<A> SimBuilder<A> {
             #[cfg(feature = "cqueue")]
             cqueue_bucket_timespan: Duration::from_secs_f64(0.0025),
 
-            app,
             world,
-            guard,
         }
     }
 
@@ -127,15 +122,13 @@ impl<A> SimBuilder<A> {
     }
 
     /// Builds the simulation with the given application.
-    pub fn build(self) -> Sim<A> {
+    pub fn build(self) -> Sim {
         let future_event_set = FutureEventSet::new_with(&self);
         self.start_time.set_now(&self.world);
 
         Sim {
             error: Vec::new(),
             world: self.world,
-            guard: self.guard,
-            inner: self.app,
             param: RunParameters {
                 state: State::Ready,
                 limit: self.limit,
@@ -149,14 +142,14 @@ impl<A> SimBuilder<A> {
     }
 }
 
-impl<A> SimBuilder<A> {
+impl SimBuilder {
     /// Retrieves the globals for the simulation.
     pub fn world(&self) -> Arc<World> {
         self.world.clone()
     }
 
     /// Retrieves a node.
-    pub fn xget(&self, path: impl AsRef<str>) -> Option<NodePtr> {
+    pub fn get(&self, path: impl AsRef<str>) -> Option<NodePtr> {
         self.world.get(path.as_ref())
     }
 
@@ -204,19 +197,20 @@ impl<A> SimBuilder<A> {
     }
 
     /// Returns the contained `Sim`, ending the building phase.
-    pub fn freeze(self) -> Sim<A> {
+    #[deprecated]
+    pub fn freeze(self) -> Sim {
         self.build()
     }
 }
 
-impl<A> Deref for SimBuilder<A> {
+impl Deref for SimBuilder {
     type Target = World;
     fn deref(&self) -> &Self::Target {
         &self.world
     }
 }
 
-impl<A> fmt::Debug for SimBuilder<A> {
+impl fmt::Debug for SimBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SimBuilder").finish()
     }
@@ -231,9 +225,9 @@ pub struct NodeBuilder {
 impl NodeBuilder {
     #[track_caller]
     #[allow(clippy::needless_pass_by_value)]
-    pub(crate) fn new<A>(path: ObjectPath, builder: &SimBuilder<A>) -> Self {
+    pub(crate) fn new(path: ObjectPath, builder: &SimBuilder) -> Self {
         assert!(
-            builder.xget(path.as_ref()).is_none(),
+            builder.get(path.as_ref()).is_none(),
             "cannot create node '{path}', node already exists"
         );
 
@@ -241,7 +235,7 @@ impl NodeBuilder {
 
         if let Some(parent) = path.nonzero_parent() {
             assert!(
-                builder.xget(parent.as_ref()).is_some(),
+                builder.get(parent.as_ref()).is_some(),
                 "cannot create node '{path}', since parent node '{parent}' is required, but does not exist"
             );
         }

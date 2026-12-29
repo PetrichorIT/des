@@ -1,44 +1,6 @@
 use des::prelude::*;
 use serial_test::serial;
 
-// #[test]
-// #[serial]
-// fn builder_builds_hierachie() {
-//     let mut sim = Sim::new(());
-//     sim.xnode_simple(
-//         "parent",
-//         ModuleFn::new(
-//             || {
-//                 assert!(current().parent().is_err());
-//                 assert!(current().child("child").is_ok());
-//             },
-//             |_, _| {},
-//         ),
-//     );
-//     sim.xnode_simple(
-//         "parent.child",
-//         ModuleFn::new(
-//             || {
-//                 assert!(current().parent().is_ok());
-//                 assert!(current().child("grandchild").is_ok());
-//             },
-//             |_, _| {},
-//         ),
-//     );
-//     sim.xnode_simple(
-//         "parent.child.grandchild",
-//         ModuleFn::new(
-//             || {
-//                 assert!(current().parent().is_ok());
-//                 assert!(current().child("some").is_err());
-//             },
-//             |_, _| {},
-//         ),
-//     );
-//
-//     let _ = sim.seeded(123).build().run();
-// }
-
 pub struct NopModule;
 impl Object for NopModule {}
 
@@ -46,7 +8,7 @@ impl Object for NopModule {}
 #[serial]
 #[should_panic = "cannot create node 'alice', node already exists"]
 fn builder_panic_node_duplicate() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     sim.simple_node("alice", NopModule);
     sim.simple_node("bob", NopModule);
     sim.simple_node("alice", NopModule);
@@ -56,7 +18,7 @@ fn builder_panic_node_duplicate() {
 #[serial]
 #[should_panic = "cannot create node 'bob.bombardil', since parent node 'bob' is required, but does not exist"]
 fn builder_panic_missing_parent() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     sim.simple_node("alice", NopModule);
     sim.simple_node("alice.alicent", NopModule);
     sim.simple_node("bob.bombardil", NopModule);
@@ -66,7 +28,7 @@ fn builder_panic_missing_parent() {
 // #[serial]
 // #[should_panic = "cannot create gate 'bob.port', because node 'bob' does not exist"]
 // fn builder_panic_gate_missing_node() {
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.xnode_simple("alice", NopModule);
 //     let _ = sim.xgate("alice", "port");
 //
@@ -85,7 +47,7 @@ fn builder_panic_missing_parent() {
 //         }
 //     }
 //
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.node("alice", Alice);
 //     let _ = sim.gates("alice", "cluster", 4);
 //
@@ -110,7 +72,7 @@ fn builder_panic_missing_parent() {
 //         }
 //     }
 //
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.node("alice", Block);
 //     assert!(sim.get(&"alice.sub").is_some());
 // }
@@ -121,7 +83,7 @@ fn builder_panic_missing_parent() {
 //     let counter = Arc::new(AtomicU16::new(0));
 //     let c2 = counter.clone();
 //
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.node(
 //         "alice",
 //         HandlerFn::new(move |msg| {
@@ -144,7 +106,7 @@ fn builder_panic_missing_parent() {
 // #[test]
 // #[serial]
 // fn builder_handler_fn_with_err() {
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.node(
 //         "alice",
 //         HandlerFn::failable(
@@ -168,7 +130,7 @@ fn builder_panic_missing_parent() {
 // fn builder_handler_fn_failure_panic() {
 //     // des::tracing::init();
 //
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.node(
 //         "alice",
 //         HandlerFn::failable(
@@ -197,7 +159,7 @@ fn builder_panic_missing_parent() {
 // #[test]
 // #[serial]
 // fn builder_handler_fn_failure_no_panic() {
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.node(
 //         "alice",
 //         HandlerFn::failable(
@@ -225,7 +187,7 @@ fn builder_panic_missing_parent() {
 //     let records = Arc::new(Mutex::new(Vec::new()));
 //     let r2 = records.clone();
 //
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.node(
 //         "alice",
 //         ModuleFn::new(
@@ -259,7 +221,7 @@ fn builder_panic_missing_parent() {
 //     let starts = Arc::new(AtomicU16::new(0));
 //     let s2 = starts.clone();
 //
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.node(
 //         "alice",
 //         ModuleFn::failable(
@@ -294,7 +256,7 @@ fn builder_panic_missing_parent() {
 //     let stage = Arc::new(AtomicU16::new(0));
 //     let s2 = stage.clone();
 //
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.node(
 //         "alice",
 //         ModuleFn::new(
@@ -322,7 +284,7 @@ fn builder_panic_missing_parent() {
 //     }
 //     impl Module for WithProp {}
 //
-//     let mut sim = Sim::new(()).with_cfg("alice.key: 123");
+//     let mut sim = Sim::new().with_cfg("alice.key: 123");
 //     sim.node(
 //         "alice",
 //         WithContext(|| {

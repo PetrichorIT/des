@@ -83,7 +83,7 @@ object!(Starter; {
 
 // ───────────────────────────── scenario builders (setup, never timed) ─────────────────────────────
 
-fn medium(sim: &mut SimBuilder<()>, zero_delay: bool) -> Channel {
+fn medium(sim: &mut SimBuilder, zero_delay: bool) -> Channel {
     // ASSUMED: Channel::new(M) returns the handle `Channel` (type-erased); adjust if it is Arc<Channel>.
     if zero_delay {
         sim.channel("chan", InstantTransmission).erased()
@@ -98,7 +98,7 @@ fn medium(sim: &mut SimBuilder<()>, zero_delay: bool) -> Channel {
 fn build_broadcast(n: usize, msgs: u64) -> (SimBuilder, Arc<AtomicU64>) {
     let hits = Arc::new(AtomicU64::new(0));
 
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let ch = medium(&mut sim, false);
     for i in 0..n {
         let rx = Sink { hits: hits.clone() };
@@ -127,7 +127,7 @@ fn build_broadcast(n: usize, msgs: u64) -> (SimBuilder, Arc<AtomicU64>) {
 /// (worst case for a linear lookup, plain case for a map).
 fn build_unicast(n: usize, msgs: u64) -> (SimBuilder, Arc<AtomicU64>) {
     let hits = Arc::new(AtomicU64::new(0));
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let ch = medium(&mut sim, false);
     let mut last = None;
     for i in 0..n {
@@ -156,7 +156,7 @@ fn build_unicast(n: usize, msgs: u64) -> (SimBuilder, Arc<AtomicU64>) {
 /// per-event path with no fan-out: Medium::delay -> kernel schedule -> dispatch -> hook.
 fn build_chain(hops: u64) -> (SimBuilder, Arc<AtomicU64>) {
     let hits = Arc::new(AtomicU64::new(0));
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let ch = medium(&mut sim, false);
     let mk = |left| Bounce {
         tx: OnceLock::new(),
@@ -181,7 +181,7 @@ fn build_chain(hops: u64) -> (SimBuilder, Arc<AtomicU64>) {
 }
 
 /// Run and check: panics (outside timing) when the scenario is not what we think it is.
-fn run(sim: SimBuilder<()>) {
+fn run(sim: SimBuilder) {
     let _ = sim.quiet().build().run().assert_no_err(); // ASSUMED: build() consumes; if it borrows, keep `sim` alive
 }
 
@@ -282,7 +282,7 @@ fn bench_overhead(c: &mut Criterion) {
     g.bench_function("empty_sim", |b| {
         b.iter_batched(
             || {
-                let mut s = Sim::new(());
+                let mut s = Sim::new();
                 s.simple_node(
                     "a",
                     Sink {
@@ -302,7 +302,7 @@ fn bench_overhead(c: &mut Criterion) {
         g.bench_with_input(BenchmarkId::new("idle_nodes", n), &n, |b, &n| {
             b.iter_batched(
                 || {
-                    let mut s = Sim::new(());
+                    let mut s = Sim::new();
                     for i in 0..n {
                         s.simple_node(
                             &format!("n{i}"),
@@ -377,7 +377,7 @@ fn bench_setup(c: &mut Criterion) {
         g.bench_with_input(BenchmarkId::new("attach", n), &n, |b, &n| {
             b.iter_batched(
                 || {
-                    let mut sim = Sim::new(());
+                    let mut sim = Sim::new();
                     let ch = sim.channel("chan", InstantTransmission).erased();
                     let objs: Vec<_> = (0..n)
                         .map(|_| {

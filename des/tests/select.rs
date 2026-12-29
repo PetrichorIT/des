@@ -30,7 +30,7 @@ fn deterministic_branching() {
     // Since the invalid behaviour is indetermistic.,
     // check multiple iterations
     for _ in 0..100 {
-        let mut rt = Sim::new(());
+        let mut rt = Sim::new();
         rt.simple_node("root", Main);
 
         let rt = rt.seeded(123).build();

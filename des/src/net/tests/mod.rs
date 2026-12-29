@@ -89,7 +89,7 @@ struct Parts<M> {
 
 /// The same topology in every test: alice, bob and carol on one channel, not yet run.
 struct Trio<M> {
-    sim: SimBuilder<()>,
+    sim: SimBuilder,
     parts: Parts<M>,
 }
 /// The topology after `run`: the same accessors, the builder is gone.
@@ -110,7 +110,7 @@ impl<M> std::ops::Deref for Ran<M> {
 
 impl<M: Medium + Object> Trio<M> {
     fn new(medium: M) -> Self {
-        let mut sim = Sim::new(());
+        let mut sim = Sim::new();
         let (log_a, log_b, log_c) = (Log::default(), Log::default(), Log::default());
 
         let rx_a = sim.simple_node("alice", LogReceiver(log_a.clone()));

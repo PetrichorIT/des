@@ -26,7 +26,7 @@ use tokio::{
 #[test]
 #[serial]
 fn quasai_sync_non_blocking() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let root = sim
         .node("root")
         .attach(QuasaiSyncModule::default())
@@ -71,7 +71,7 @@ impl Receiver for QuasaiSyncModule {
 #[test]
 #[serial]
 fn worker_task() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
 
     let (tx, rx) = mpsc::channel(32);
     let node = sim
@@ -136,7 +136,7 @@ impl Receiver for WorkerTaskNode {
 #[test]
 #[serial]
 fn mutiple_active_tasks() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let root = sim
         .node("root")
         .attach(MutipleTasksHandler::default())
@@ -245,7 +245,7 @@ impl Receiver for MutipleTasksHandler {
 fn one_node_timers() {
     // des::tracing::init();
 
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let root = sim.node("root").attach(TimerSleepHandler).finish();
 
     let handler = root.get_unique::<dyn Receiver>().unwrap();
@@ -300,7 +300,7 @@ impl Receiver for TimerSleepHandler {
 #[test]
 #[serial]
 fn one_module_delayed_recv() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let root = sim.node("root").attach(TimerSleepHandler).finish();
 
     let handler = root.get_unique::<dyn Receiver>().unwrap();
@@ -329,7 +329,7 @@ fn one_module_delayed_recv() {
 #[test]
 #[serial]
 fn mutiple_module_delayed_recv() {
-    let mut rt = Sim::new(());
+    let mut rt = Sim::new();
     let a = rt.node("a").attach(TimerSleepHandler).finish();
     let b = rt.node("b").attach(TimerSleepHandler).finish();
 
@@ -377,7 +377,7 @@ fn mutiple_module_delayed_recv() {
 #[test]
 #[serial]
 fn semaphore_in_waiting_task() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     let a = sim.node("a").attach(SemaphoreModule::default()).finish();
     let b = sim.node("b").attach(SemaphoreModule::default()).finish();
 
@@ -456,7 +456,7 @@ impl Receiver for SemaphoreModule {
 #[test]
 #[serial]
 fn async_time_sleep_far_future() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
@@ -486,7 +486,7 @@ fn async_time_sleep_far_future() {
 fn async_time_sleep_select() {
     // des::tracing::init();
 
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
@@ -508,7 +508,7 @@ fn async_time_sleep_select() {
 #[test]
 #[serial]
 fn async_time_sleep_reset() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
@@ -530,7 +530,7 @@ fn async_time_sleep_reset() {
 #[test]
 #[serial]
 fn async_time_timeout() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
@@ -570,7 +570,7 @@ fn async_time_timeout() {
 #[test]
 #[serial]
 fn async_time_timeout_far_future() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
@@ -594,7 +594,7 @@ fn async_time_timeout_far_future() {
 #[test]
 #[serial]
 fn async_time_interval() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
@@ -627,7 +627,7 @@ fn async_time_interval() {
 #[test]
 #[serial]
 fn async_time_interval_missed_tick_behaviour() {
-    let mut sim = Sim::new(());
+    let mut sim = Sim::new();
     sim.simple_node(
         "burst",
         AsyncObjectHandler::new(|_| async move {
@@ -699,7 +699,7 @@ fn async_time_interval_missed_tick_behaviour() {
 // #[test]
 // #[serial]
 // fn async_join_on_module_fail() {
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.xnode_simple("main", JoinOnModule);
 //
 //     let v = sim.seeded(123).build().run();
@@ -718,7 +718,7 @@ fn async_time_interval_missed_tick_behaviour() {
 // #[test]
 // #[serial]
 // fn async_join_paniced_will_join_but_fail() {
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.xnode_simple("main", PanicIsJoinable);
 //
 //     let v = sim.seeded(123).build().run();
@@ -738,7 +738,7 @@ fn async_time_interval_missed_tick_behaviour() {
 // #[test]
 // #[serial]
 // fn runtime_require_join() {
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     sim.node("main", SpawnButNeverJoin);
 //
 //     let _ = sim.seeded(123).build().run();
@@ -756,7 +756,7 @@ fn async_time_interval_missed_tick_behaviour() {
 // #[test]
 // #[serial]
 // fn wait_for_sim_start_fin() -> Result<(), Failure> {
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     let (tx, rx) = std::sync::mpsc::channel();
 //
 //     for i in 0..3 {
@@ -799,7 +799,7 @@ fn async_time_interval_missed_tick_behaviour() {
 // #[test]
 // #[serial]
 // fn panic_stops_sim_immediately() -> Result<(), Error> {
-//     let mut sim = Sim::new(());
+//     let mut sim = Sim::new();
 //     let cfg = UnwindBehaviour {
 //         on_panic_abort: true,
 //         ..Default::default()
