@@ -23,15 +23,13 @@
 use std::time::Duration;
 use std::{fmt, ops::Deref, sync::Arc};
 
-use rand::{RngCore, SeedableRng, rngs::StdRng};
+use rand::SeedableRng;
 
 use crate::{
     ObjectPath, Sim,
     net::{Channel, medium::Medium},
     node::{Node, NodePtr, Object, Ptr, UnwindBehaviour},
-    runtime::{
-        RunParameters, State, bench::Profiler, event::FutureEventSet, limit::RuntimeLimit, set_rng,
-    },
+    runtime::{RunParameters, State, bench::Profiler, event::FutureEventSet, limit::RuntimeLimit},
     time::SimTime,
     world::World,
 };
@@ -49,7 +47,6 @@ pub(crate) use self::guard::SimGuard;
 #[must_use]
 pub struct SimBuilder<A = ()> {
     quiet: bool,
-    rng: Box<dyn RngCore>,
     limit: RuntimeLimit,
     start_time: SimTime,
 
@@ -70,9 +67,6 @@ impl<A> SimBuilder<A> {
 
         SimBuilder {
             quiet: false,
-            rng: Box::new(rand::rngs::StdRng::from_rng(
-                &mut rand::rngs::ThreadRng::default(),
-            )),
             limit: RuntimeLimit::None,
             start_time: SimTime::ZERO,
 
@@ -87,8 +81,9 @@ impl<A> SimBuilder<A> {
     }
 
     /// Sets the seed for the random number generator.
-    pub fn seeded(mut self, seed: u64) -> Self {
-        self.rng = Box::new(rand::rngs::StdRng::seed_from_u64(seed));
+    pub fn seeded(self, seed: u64) -> Self {
+        self.world
+            .set_rng(Box::new(rand::rngs::StdRng::seed_from_u64(seed)));
         self
     }
 
@@ -133,19 +128,12 @@ impl<A> SimBuilder<A> {
         self
     }
 
-    /// Activates a pre-simulation RNG
-    pub fn activate_rng(mut self) -> Self {
-        set_rng(Box::new(StdRng::seed_from_u64(self.rng.next_u64())));
-        self
-    }
-
     /// Builds the simulation with the given application.
     pub fn build(self) -> Sim<A> {
         let guard = SimGuard::new();
         let future_event_set = FutureEventSet::new_with(&self);
 
         SimTime::set_now(self.start_time);
-        set_rng(self.rng);
 
         Sim {
             error: Vec::new(),

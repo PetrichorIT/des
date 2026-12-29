@@ -2,10 +2,7 @@ use crate::{
     Error, ErrorKind, Failure,
     net::{self, Receiver},
     node::{self, Node, Ptr},
-    runtime::{
-        bench::Profiler, event::FutureEventSet, limit::RuntimeLimit, result::RuntimeResult,
-        rng::set_rng,
-    },
+    runtime::{bench::Profiler, event::FutureEventSet, limit::RuntimeLimit, result::RuntimeResult},
     time::SimTime,
     world::World,
 };
@@ -28,7 +25,6 @@ mod events;
 mod exec;
 mod limit;
 mod result;
-mod rng;
 
 pub mod handlers;
 
@@ -37,10 +33,8 @@ pub(crate) use exec::*;
 pub use self::builder::*;
 pub use self::event::{EventSink, SimLifecycle};
 pub use self::events::*;
-pub use self::rng::{random, rng, sample};
 
 pub(crate) const FT_CQUEUE: bool = cfg!(feature = "cqueue");
-pub(crate) const FT_ASYNC: bool = cfg!(feature = "async");
 
 pub(crate) const SYM_CHECKMARK: char = '\u{2713}';
 pub(crate) const SYM_CROSSMARK: char = '\u{02df}';
@@ -200,11 +194,7 @@ impl<A: SimLifecycle> Sim<A> {
         if !self.param.quiet {
             println!("\u{23A1}");
             println!("\u{23A2} Simulation starting");
-            println!(
-                "\u{23A2}  cqueue [{}] async[{}]",
-                symbol!(FT_CQUEUE),
-                symbol!(FT_ASYNC),
-            );
+            println!("\u{23A2}  cqueue [{}]", symbol!(FT_CQUEUE));
             println!(
                 "\u{23A2}  Executor := {}",
                 self.future_event_set.descriptor()

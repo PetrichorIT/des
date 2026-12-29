@@ -120,7 +120,7 @@ impl Exec {
                 Builder::new_current_thread()
                     .event_interval(u32::MAX)
                     .rng_seed(RngSeed::from_bytes(
-                        &crate::runtime::random::<u64>().to_le_bytes(),
+                        &crate::world::random::<u64>().to_le_bytes(), // TODO: make sure the nodes wolrd is used
                     ))
                     .build()
                     .expect("a current-thread runtime always builds")

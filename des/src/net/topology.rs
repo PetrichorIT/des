@@ -1,5 +1,6 @@
 //! Topology information
 use std::{
+    borrow::Borrow,
     collections::HashMap,
     sync::{Arc, Mutex},
 };
@@ -19,8 +20,6 @@ use super::{Endpoint, Tx};
 struct Ports(Mutex<Vec<Tx>>);
 object!(Ports; { fn at_sim_end(&self) { self.0.lock().unwrap().clear(); } });
 
-static FIND_OR_ADD: Mutex<()> = Mutex::new(());
-
 impl Node {
     /// Every port attached from `node`, in attach order.
     pub fn ports(self: &Arc<Self>) -> Vec<Tx> {
@@ -34,12 +33,13 @@ impl Node {
     pub fn neighbors(self: &Arc<Self>) -> Vec<Link> {
         let mut out = Vec::new();
         for tx in self.ports() {
+            let (local, chan) = (tx.endpoint(), tx.channel());
             for peer in tx.peers() {
-                if let Some(p) = tx.channel().receiver(&peer) {
+                if connected(chan, &local, &peer) {
                     out.push(Link {
-                        local: tx.endpoint(),
+                        local,
                         peer,
-                        peer_node: p.node(),
+                        chan: chan.clone(),
                     });
                 }
             }
@@ -48,7 +48,6 @@ impl Node {
     }
 
     pub(super) fn record_port(self: &Arc<Node>, tx: &Tx) {
-        let _g = FIND_OR_ADD.lock().unwrap();
         let ports = match self.get_all::<Ports>().into_iter().next() {
             Some(p) => p,
             None => self.add(Ports(Mutex::new(Vec::new()))),
@@ -61,17 +60,6 @@ impl Node {
             p.0.lock().unwrap().retain(|t| t.endpoint() != *ep);
         }
     }
-}
-
-/// A topology link.
-#[derive(Debug, Clone)]
-pub struct Link {
-    /// The local endpoint.
-    pub local: Endpoint,
-    /// The remote endpoint
-    pub peer: Endpoint,
-    /// The peer node.
-    pub peer_node: Arc<Node>,
 }
 
 /// A snapshop of the simulation topology
@@ -102,6 +90,7 @@ impl World {
 impl Topology {
     /// Retrieves a snapshot of the current topology.
     #[must_use]
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     pub fn collect(world: &World) -> Self {
         let mut all = world.nodes();
         all.sort_by_key(|n| n.id());
@@ -145,12 +134,6 @@ impl Topology {
             }
         }
 
-        Self::from_parts(nodes, channels, ends)
-    }
-
-    /// Build the indices from raw parts (`ends` must reference valid node/channel positions).
-    #[must_use]
-    fn from_parts(nodes: Vec<NodePtr>, channels: Vec<Channel>, ends: Vec<End>) -> Self {
         let mut by_chan = vec![Vec::new(); channels.len()];
         for (k, e) in ends.iter().enumerate() {
             by_chan[e.chan as usize].push(k as u32);
@@ -165,15 +148,18 @@ impl Topology {
     }
 
     /// The observed nodes.
+    #[must_use]
     pub fn nodes(&self) -> &[NodePtr] {
         &self.nodes
     }
 
     /// The observed channels.
+    #[must_use]
     pub fn channels(&self) -> &[Channel] {
         &self.channels
     }
 
+    #[allow(clippy::unused_self)]
     fn node_vertex(&self, i: u32) -> NodeIndex {
         NodeIndex::new(i as usize)
     }
@@ -198,13 +184,13 @@ impl Topology {
     }
 
     /// Reachability graph.
+    ///
+    /// # Panics
+    ///
+    /// This function panics if the graph grows to large.
     #[must_use]
-    pub fn clique(&self) -> UnGraph<NodePtr, TopologyLink> {
+    pub fn clique(&self) -> UnGraph<NodePtr, Link> {
         // Enssure the API call order is reproducable
-        fn connected(chan: &Channel, a: &Endpoint, b: &Endpoint) -> bool {
-            let (x, y) = if a.id <= b.id { (a, b) } else { (b, a) };
-            chan.medium().is_connected(x, y)
-        }
 
         let mut g = UnGraph::with_capacity(self.nodes.len(), 0);
         for n in &self.nodes {
@@ -220,8 +206,9 @@ impl Topology {
                         g.add_edge(
                             self.node_vertex(ea.node),
                             self.node_vertex(eb.node),
-                            TopologyLink {
-                                peers: [ea.ep, eb.ep],
+                            Link {
+                                local: ea.ep,
+                                peer: eb.ep,
                                 chan: chan.clone(),
                             },
                         );
@@ -235,6 +222,16 @@ impl Topology {
     // pub fn wires(&self) -> UnGraph<NodePtr, Channel>; // degree-2 channels only
 }
 
+fn connected(chan: &Channel, a: &Endpoint, b: &Endpoint) -> bool {
+    let (x, y) = if a.id <= b.id { (a, b) } else { (b, a) };
+    debug_assert_eq!(
+        chan.medium().is_connected(a, b),
+        chan.medium().is_connected(b, a),
+        "Medium::is_connected must be symmetric"
+    );
+    chan.medium().is_connected(x, y)
+}
+
 /// A vertex that can represent both nodes and transmission domains.
 #[derive(Debug, Clone)]
 pub enum Vertex {
@@ -244,11 +241,58 @@ pub enum Vertex {
     Channel(Channel),
 }
 
-/// A link in a simplified reachability graph.
-#[derive(Debug, Clone)]
-pub struct TopologyLink {
-    /// The peers this links connects
-    pub peers: [Endpoint; 2],
-    /// The transmission domain which facilitates this connection.
-    pub chan: Channel,
+/// `local` can reach `peer` over `chan`: two connected endpoints of one channel, seen from `local`.
+///
+/// `C` is how the channel is held: an owned [`Channel`] (the default, for storing) or a `&Channel`
+/// ([`LinkRef`], for iterating without cloning handles).
+#[derive(Debug, Clone, Copy)]
+pub struct Link<C = Channel> {
+    /// The endpoint the link starts at.
+    pub local: Endpoint,
+    /// The endpoint it reaches.
+    pub peer: Endpoint,
+    /// The transmission domain that carries it.
+    pub chan: C,
+}
+
+/// A [`Link`] that borrows its channel.
+pub type LinkRef<'a> = Link<&'a Channel>;
+
+impl<C: Borrow<Channel>> Link<C> {
+    /// The channel.
+    pub fn channel(&self) -> &Channel {
+        self.chan.borrow()
+    }
+
+    /// The node that owns `peer`; `None` if its receiver is gone.
+    pub fn peer_node(&self) -> Option<NodePtr> {
+        self.channel().receiver(&self.peer).map(|p| p.node())
+    }
+
+    /// The same link without taking ownership of the channel.
+    pub fn borrowed(&self) -> LinkRef<'_> {
+        Link {
+            local: self.local,
+            peer: self.peer,
+            chan: self.channel(),
+        }
+    }
+
+    /// The same link seen from the other end.
+    pub fn reversed(&self) -> LinkRef<'_> {
+        Link {
+            local: self.peer,
+            peer: self.local,
+            chan: self.channel(),
+        }
+    }
+
+    /// An owned copy (clones the channel handle).
+    pub fn to_link(&self) -> Link {
+        Link {
+            local: self.local,
+            peer: self.peer,
+            chan: self.channel().clone(),
+        }
+    }
 }

@@ -1,5 +1,3 @@
-#![cfg(feature = "async")]
-
 use std::{
     io,
     sync::{

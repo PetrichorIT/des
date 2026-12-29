@@ -22,17 +22,14 @@
 //! mind.
 //!
 //! TODO: new doc
-#[macro_use]
-#[doc(hidden)]
-pub mod macros;
+
 pub mod prelude;
 pub mod time;
 
 pub mod tracing;
 
-cfg_macros! {
-    pub use des_macros::*;
-}
+#[cfg(feature = "macros")]
+pub use des_macros::*;
 
 mod error;
 mod path;
@@ -48,4 +45,5 @@ pub mod world;
 
 pub use self::error::*;
 pub use self::path::*;
-pub use self::runtime::{Sim, SimBuilder, random, rng, sample};
+pub use self::runtime::{Sim, SimBuilder};
+pub use self::world::{fail, random, report};

@@ -18,18 +18,17 @@ version = "0.6.2"
 default = ["full"]
 
 # Include everything used for default test runs.
-full = [ "cqueue", "async", "macros", "serde"]
+full = [ "cqueue", "macros", "serde"]
 
 serde = []
 macros = ["dep:des-macros"]
-async = [ "dep:tokio"]
 cqueue = ["dep:des-cqueue"]
 log-internal = []
 tracing = []
 
 miri = []
 
-unstable-tokio-enable-time = ["async", "tokio/time"]
+unstable-tokio-enable-time = ["tokio/time"]
 
 [dependencies]
 # Rand primives must be set since they are bound to the
@@ -42,16 +41,17 @@ tracing = { version = "*" }
 tracing-subscriber = { version = "^0.3.20", features = ["env-filter"] }
 nu-ansi-term = "*"
 pin-project-lite = "0.2"
-
-# All other dependencies are optional
-serde = { version = "*",  features = ["derive"] }
-serde_norway = { version = "*" }
 tokio = { version = "*", features = [
     "rt",
     "sync",
     "macros",
     "io-util",
-], optional = true }
+] }
+
+
+# All other dependencies are optional
+serde = { version = "*",  features = ["derive"] }
+serde_norway = { version = "*" }
 
 des-cqueue = { path = "../des-cqueue", optional = true }
 des-macros = { path = "../des-macros", optional = true }

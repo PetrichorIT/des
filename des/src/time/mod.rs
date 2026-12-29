@@ -35,21 +35,19 @@ use std::fmt::{Debug, Display};
 use std::ops::{Deref, Div, Sub, SubAssign};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-cfg_async! {
-    pub mod error;
+pub mod error;
 
-    mod driver;
-    pub(crate) use driver::*;
+mod driver;
+pub(crate) use driver::*;
 
-    mod sleep;
-    pub use sleep::*;
+mod sleep;
+pub use sleep::*;
 
-    mod timeout;
-    pub use timeout::*;
+mod timeout;
+pub use timeout::*;
 
-    mod interval;
-    pub use interval::*;
-}
+mod interval;
+pub use interval::*;
 
 static SIMTIME: (AtomicU64, AtomicU32) = (AtomicU64::new(0), AtomicU32::new(0));
 

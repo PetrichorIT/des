@@ -265,6 +265,7 @@ impl<M: Medium + ?Sized> Channel<M> {
     }
 
     /// Both endpoints attached and the medium says `from` reaches `to`.
+    #[must_use]
     pub fn is_connected(&self, from: &Endpoint, to: &Endpoint) -> bool {
         from != to
             && self.core.is_attached(from)
@@ -273,6 +274,7 @@ impl<M: Medium + ?Sized> Channel<M> {
     }
 
     /// Endpoints `of` can reach right now (a subset of `peers(of)`), attach order.
+    #[must_use]
     pub fn reachable(&self, of: &Endpoint) -> Vec<Endpoint> {
         self.peers(of)
             .into_iter()
@@ -490,6 +492,7 @@ impl Tx {
 
 impl<M: ?Sized + Medium> Tx<M> {
     /// Peers this endpoint can reach right now. Empty once detached.
+    #[must_use]
     pub fn reachable(&self) -> Vec<Endpoint> {
         self.chan.reachable(&self.me)
     }

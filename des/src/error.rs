@@ -91,7 +91,6 @@ pub enum ErrorKind {
     /// Uncategoried
     Other(Box<dyn StdError + Send + Sync>),
     /// An error that occured at the end of the simulation, when joining the remaining tasks
-    #[cfg(feature = "async")]
     JoinError(JoinErrorKind),
     /// An error that occurs when a requested simulation object is not found.
     ModuleNotFound(String),
@@ -167,15 +166,13 @@ impl From<Error> for io::Error {
     }
 }
 
-cfg_async! {
-    /// The kind of join error.
-    #[derive(Debug)]
-    pub enum JoinErrorKind {
-        /// The task is not yet finished
-        NotFinished,
-        /// The join failed with an tokio error.
-        Tokio(tokio::task::JoinError),
-    }
+/// The kind of join error.
+#[derive(Debug)]
+pub enum JoinErrorKind {
+    /// The task is not yet finished
+    NotFinished,
+    /// The join failed with an tokio error.
+    Tokio(tokio::task::JoinError),
 }
 
 impl From<Infallible> for Error {

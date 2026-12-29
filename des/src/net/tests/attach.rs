@@ -192,7 +192,7 @@ fn two_devices_on_one_node_and_one_channel_see_each_other() {
     let links = node.neighbors();
     assert_eq!(links.len(), 2);
     assert!(
-        links.iter().all(|l| l.peer_node.same(&node)),
+        links.iter().all(|l| l.peer_node().unwrap().same(&node)),
         "the peer node is the node itself"
     );
     assert!(

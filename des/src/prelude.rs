@@ -20,7 +20,7 @@ pub use crate::net::message::MessageId;
 pub use crate::net::message::MessageKind;
 
 pub use crate::runtime::Sim;
-pub use crate::runtime::random;
+pub use crate::world::random;
 
 pub use crate::node::Object;
 pub use crate::node::{Node, Ptr};
