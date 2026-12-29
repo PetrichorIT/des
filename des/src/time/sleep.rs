@@ -1,9 +1,11 @@
+use crate::node::Node;
+
 use super::{
     SimTime,
-    driver::{Driver, TimerSlotEntry, TimerSlotEntryHandle},
+    driver::{TimeDriver, TimerSlotEntry, TimerSlotEntryHandle},
 };
 use pin_project_lite::pin_project;
-use std::{future::Future, pin::Pin, sync::atomic::AtomicUsize, task::Poll, time::Duration};
+use std::{future::Future, pin::Pin, task::Poll, time::Duration};
 
 /// Waits until `duration` has elapsed.
 ///
@@ -92,14 +94,11 @@ pin_project! {
     }
 }
 
-static SLEEP_ID: AtomicUsize = AtomicUsize::new(0);
-
 impl Sleep {
     pub(super) fn new(deadline: SimTime) -> Sleep {
-        let next = SLEEP_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Sleep {
             deadline,
-            id: next,
+            id: Node::current().with_driver(TimeDriver::next_sleep_id),
             handle: None,
         }
     }
@@ -183,7 +182,7 @@ impl Future for Sleep {
         let mut me = self.project();
         if *me.deadline > SimTime::now() {
             if !scheduled {
-                let handle = Driver::with_current(|ctx| {
+                let handle = TimeDriver::with_current(|ctx| {
                     ctx.queue.add(
                         TimerSlotEntry {
                             id: *me.id,

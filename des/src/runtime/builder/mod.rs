@@ -31,12 +31,8 @@ use crate::{
     node::{Node, NodePtr, Object, Ptr, UnwindBehaviour},
     runtime::{RunParameters, State, bench::Profiler, event::FutureEventSet, limit::RuntimeLimit},
     time::SimTime,
-    world::World,
+    world::{World, WorldEnterGuard},
 };
-
-mod guard;
-
-pub(crate) use self::guard::SimGuard;
 
 /// A builder wrapping a `Sim` object.
 ///
@@ -57,13 +53,14 @@ pub struct SimBuilder<A = ()> {
 
     app: A,
     world: Arc<World>,
+    guard: WorldEnterGuard,
 }
 
 impl<A> SimBuilder<A> {
     /// Creates a new simulation builder with the given application.
     pub fn new(app: A) -> Self {
-        let world = World::current();
-        world.clear();
+        let world = Arc::new(World::default());
+        let guard = world.enter_guard();
 
         SimBuilder {
             quiet: false,
@@ -77,6 +74,7 @@ impl<A> SimBuilder<A> {
 
             app,
             world,
+            guard,
         }
     }
 
@@ -130,14 +128,13 @@ impl<A> SimBuilder<A> {
 
     /// Builds the simulation with the given application.
     pub fn build(self) -> Sim<A> {
-        let guard = SimGuard::new();
         let future_event_set = FutureEventSet::new_with(&self);
-
-        SimTime::set_now(self.start_time);
+        self.start_time.set_now(&self.world);
 
         Sim {
             error: Vec::new(),
             world: self.world,
+            guard: self.guard,
             inner: self.app,
             param: RunParameters {
                 state: State::Ready,
@@ -145,7 +142,6 @@ impl<A> SimBuilder<A> {
                 event_id: 0,
                 itr: 0,
                 quiet: self.quiet,
-                _guard: guard,
             },
             profiler: Profiler::default(),
             future_event_set,

@@ -7,6 +7,7 @@ use crate::{
         members::{Members, Prop, config::ConfigError},
     },
     object,
+    world::World,
 };
 
 struct Ethernet {
@@ -21,7 +22,8 @@ members!(Ethernet as "Ethernet" {
 #[test]
 #[serial]
 fn members() -> Result<(), ConfigError> {
-    let node = Node::unnamed();
+    let world = World::headless();
+    let node = Node::unnamed(&world);
     let eth = node.add(Ethernet {
         mtu: Prop::construct_only(520),
     });

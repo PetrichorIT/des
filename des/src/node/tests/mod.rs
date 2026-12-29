@@ -26,7 +26,9 @@ fn eth(mtu: u16) -> Ethernet {
 #[test]
 #[serial]
 fn main() {
-    let (a, b) = (Node::unnamed(), Node::unnamed());
+    let world = World::headless();
+
+    let (a, b) = (Node::unnamed(&world), Node::unnamed(&world));
     let x = a.add(eth(1500));
     let y = b.add(eth(9000));
 
@@ -52,7 +54,7 @@ fn main() {
     assert!(wa.upgrade().is_none() && wb.upgrade().is_none()); // no leak
 
     // only a Ptr from the surviving side remains: absorbed shell may go
-    let (a, b) = (Node::unnamed(), Node::unnamed());
+    let (a, b) = (Node::unnamed(&world), Node::unnamed(&world));
     let x = a.add(eth(1));
     let y = b.add(eth(2));
     a.merge(&b);

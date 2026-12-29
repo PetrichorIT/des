@@ -205,7 +205,7 @@ mod cqueue_impl {
 
         #[allow(clippy::needless_pass_by_value)]
         pub(crate) fn add(&mut self, time: SimTime, event: impl Into<E>) {
-            self.inner.add(*time, event.into());
+            self.inner.add(time.as_duration(), event.into());
         }
     }
 }

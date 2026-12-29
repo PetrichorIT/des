@@ -6,6 +6,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::node::proc::{DRAIN_ROUNDS, RuntimeClosed, SpawnError};
 use crate::node::{Me, Node, NodePtr, Object};
+use crate::world::World;
 
 type Log = Arc<Mutex<Vec<String>>>;
 fn log() -> Log {
@@ -31,7 +32,8 @@ object!(Plain);
 #[test]
 #[serial]
 fn spawn_runs_at_drain_not_before() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let l = log();
     let l2 = l.clone();
     let h = n
@@ -49,7 +51,8 @@ fn spawn_runs_at_drain_not_before() {
 #[test]
 #[serial]
 fn dispatch_drains_after_f() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let l = log();
     let (l1, l2) = (l.clone(), l.clone());
     n.execute(|| {
@@ -64,13 +67,15 @@ fn dispatch_drains_after_f() {
 
 #[test]
 fn dispatch_returns_value() {
-    assert_eq!(Node::unnamed().execute(|| 5), 5);
+    let world = World::headless();
+    assert_eq!(Node::unnamed(&world).execute(|| 5), 5);
 }
 
 #[test]
 #[serial]
 fn ambient_spawn_in_dispatch_and_panics_outside() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let ran = Arc::new(AtomicBool::new(false));
     let r = ran.clone();
     n.execute(|| {
@@ -86,16 +91,18 @@ fn ambient_spawn_in_dispatch_and_panics_outside() {
 #[test]
 #[serial]
 fn no_runtime_until_used() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     n.drain(); // no-op
-    let m = Node::unnamed();
+    let m = Node::unnamed(&world);
     n.merge(&m); // would fail if m had a runtime
 }
 
 #[test]
 #[serial]
 fn channel_wake_from_sync_handler_runs_after_dispatch() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let l = log();
     let (tx, mut rx) = mpsc::unbounded_channel::<u32>();
     let l2 = l.clone();
@@ -117,7 +124,8 @@ fn channel_wake_from_sync_handler_runs_after_dispatch() {
 #[test]
 #[serial]
 fn wake_chain_completes_in_one_drain() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let done = Arc::new(AtomicUsize::new(0));
     // 300 tasks, each waits for the previous one
     let mut prev: Option<oneshot::Receiver<()>> = None;
@@ -142,7 +150,8 @@ fn wake_chain_completes_in_one_drain() {
 #[test]
 #[serial]
 fn many_ready_tasks_one_drain() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let c = Arc::new(AtomicUsize::new(0));
     for _ in 0..500 {
         let c = c.clone();
@@ -158,7 +167,8 @@ fn many_ready_tasks_one_drain() {
 #[test]
 #[serial]
 fn yield_budget() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let steps = Arc::new(AtomicUsize::new(0));
     let s = steps.clone();
     n.spawn(async move {
@@ -220,7 +230,8 @@ object!(Hooked { me }; {
 #[test]
 #[serial]
 fn hooks_run_in_context_and_tasks_run_after() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let l = log();
     n.add(Hooked {
         me: Me::new(),
@@ -236,7 +247,8 @@ fn hooks_run_in_context_and_tasks_run_after() {
 #[test]
 #[serial]
 fn spawn_after_end_is_closed() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     n.at_sim_start();
     n.at_sim_end().unwrap();
     assert!(matches!(n.spawn(async {}), Err(RuntimeClosed)));
@@ -246,7 +258,8 @@ fn spawn_after_end_is_closed() {
 #[test]
 #[serial]
 fn pending_tasks_dropped_at_end() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let flag = Arc::new(AtomicBool::new(false));
     let f = DropFlag(flag.clone());
     let (_tx, rx) = oneshot::channel::<()>();
@@ -264,7 +277,8 @@ fn pending_tasks_dropped_at_end() {
 #[test]
 #[serial]
 fn end_task_runs_before_teardown() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let l = log();
     let flag = Arc::new(AtomicBool::new(false));
     n.add(Hooked {
@@ -299,11 +313,12 @@ fn me_spawn_uninit() {
 #[test]
 #[serial]
 fn me_spawn_ok() {
+    let world = World::headless();
     let s = Svc {
         me: Me::new(),
         hits: AtomicUsize::new(0),
     };
-    let n = Node::unnamed();
+    let n = Node::unnamed(&world);
     let p = n.add(s);
     let q = p.clone();
     let h =
@@ -321,7 +336,8 @@ fn me_spawn_ok() {
 #[test]
 #[serial]
 fn ptr_cycle_is_broken_by_sim_end() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let p = n.add(Svc {
         me: Me::new(),
         hits: AtomicUsize::new(0),
@@ -341,7 +357,7 @@ fn ptr_cycle_is_broken_by_sim_end() {
         "pinned: without sim_end the task keeps the object alive (leak)"
     );
 
-    let n = Node::unnamed();
+    let n = Node::unnamed(&world);
     let p = n.add(Svc {
         me: Me::new(),
         hits: AtomicUsize::new(0),
@@ -367,8 +383,9 @@ fn ptr_cycle_is_broken_by_sim_end() {
 #[test]
 #[serial]
 fn cross_node_dispatch_inside_task_is_deferred() {
-    let a = Node::unnamed();
-    let b = Node::unnamed();
+    let world = World::headless();
+    let a = Node::unnamed(&world);
+    let b = Node::unnamed(&world);
     let l = log();
     let (bb, l1, l2) = (b.clone(), l.clone(), l.clone());
     a.spawn(async move {
@@ -391,8 +408,9 @@ fn cross_node_dispatch_inside_task_is_deferred() {
 #[serial]
 fn ambient_spawn_inside_foreign_dispatch_lands_on_that_node() {
     // dispatch(b) inside a task of a: tokio::spawn in the closure goes to b's runtime
-    let a = Node::unnamed();
-    let b = Node::unnamed();
+    let world = World::headless();
+    let a = Node::unnamed(&world);
+    let b = Node::unnamed(&world);
     let ran_on_b = Arc::new(AtomicBool::new(false));
     let (bb, r) = (b.clone(), ran_on_b.clone());
     a.spawn(async move {
@@ -409,7 +427,8 @@ fn ambient_spawn_inside_foreign_dispatch_lands_on_that_node() {
 #[test]
 #[serial]
 fn nested_dispatch_drains_only_at_outermost() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let l = log();
     let (l1, l2, l3) = (l.clone(), l.clone(), l.clone());
     n.execute(|| {
@@ -426,7 +445,8 @@ fn nested_dispatch_drains_only_at_outermost() {
 #[test]
 #[serial]
 fn drain_inside_handler_is_deferred() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let l = log();
     let (l1, l2) = (l.clone(), l.clone());
     n.execute(|| {
@@ -443,8 +463,9 @@ fn drain_inside_handler_is_deferred() {
 #[test]
 #[serial]
 fn ping_pong_between_nodes() {
-    let a = Node::unnamed();
-    let b = Node::unnamed();
+    let world = World::headless();
+    let a = Node::unnamed(&world);
+    let b = Node::unnamed(&world);
     let l = log();
     let (tx_ab, mut rx_ab) = mpsc::unbounded_channel::<u32>();
     let (tx_ba, mut rx_ba) = mpsc::unbounded_channel::<u32>();
@@ -485,7 +506,8 @@ fn ping_pong_between_nodes() {
 #[test]
 #[serial]
 fn task_panic_is_surfaced_through_join_handle() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let h = n.spawn(async { panic!("boom") }).unwrap();
     let h2 = n.spawn(async { 1 }).unwrap();
     n.drain(); // other tasks unaffected
@@ -500,8 +522,9 @@ fn task_panic_is_surfaced_through_join_handle() {
 #[test]
 #[serial]
 fn merge_winner_may_have_runtime_loser_may_not() {
-    let a = Node::new("a".into());
-    let b = Node::unnamed();
+    let world = World::headless();
+    let a = Node::new_in("a".into(), &world);
+    let b = Node::unnamed(&world);
     let l = log();
     let l1 = l.clone();
     a.spawn(async move {
@@ -519,15 +542,16 @@ fn merge_winner_may_have_runtime_loser_may_not() {
     });
     assert_eq!(get(&l), ["a-task", "via-b"]);
 
-    let d = Node::unnamed();
+    let d = Node::unnamed(&world);
     d.spawn(async {}).unwrap();
 }
 
 #[test]
 #[serial]
 fn merged_node_shares_the_runtime_for_sim_end() {
-    let a = Node::new("a".into());
-    let b = Node::unnamed();
+    let world = World::headless();
+    let a = Node::new_in("a".into(), &world);
+    let b = Node::unnamed(&world);
     a.merge(&b);
     a.at_sim_start();
     a.at_sim_end().unwrap();
@@ -538,7 +562,8 @@ fn merged_node_shares_the_runtime_for_sim_end() {
 #[test]
 #[serial]
 fn concurrent_drains_serialise() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let c = Arc::new(AtomicUsize::new(0));
     for _ in 0..200 {
         let c = c.clone();
@@ -562,7 +587,8 @@ fn concurrent_drains_serialise() {
 #[test]
 #[serial]
 fn spawn_from_inside_a_task_while_draining() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let c = Arc::new(AtomicUsize::new(0));
     let (nn, c1) = (n.clone(), c.clone());
     n.spawn(async move {
@@ -591,7 +617,8 @@ impl Object for Ord1 {
 #[test]
 #[serial]
 fn start_once_end_reverse_only_started() {
-    let n = Node::unnamed();
+    let world = World::headless();
+    let n = Node::unnamed(&world);
     let l = log();
     n.add(Ord1(l.clone(), "1"));
     n.add(Ord1(l.clone(), "2"));
@@ -613,11 +640,12 @@ fn cost_and_memory_report() {
             .unwrap_or(0)
             * 4096
     }
+    let world = World::headless();
     let before = rss();
     let t = std::time::Instant::now();
     let nodes: Vec<NodePtr> = (0..10_000)
         .map(|_| {
-            let n = Node::unnamed();
+            let n = Node::unnamed(&world);
             n.spawn(async {}).unwrap();
             n.drain();
             n

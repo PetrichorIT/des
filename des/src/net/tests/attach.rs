@@ -1,3 +1,5 @@
+use crate::world::World;
+
 use super::*;
 
 /// One device with two ports: the endpoints differ, the ports can talk to each other, and the device hears both.
@@ -73,9 +75,10 @@ fn one_device_on_two_channels_has_no_crosstalk() {
 
 #[test]
 fn a_pointer_to_a_trait_view_can_be_attached() {
-    let (_n, rx) = device("a");
+    let world = World::headless();
+    let (_n, rx) = device("a", &world);
     let view: Ptr<dyn Receiver> = rx.cast::<dyn Receiver>().unwrap();
-    let ch = Channel::new(FixedDelay(DELAY));
+    let ch = Channel::new(FixedDelay(DELAY), &world);
     let tx = ch.attach(&view).unwrap();
     assert_eq!(
         tx.endpoint().owner,
@@ -134,11 +137,12 @@ fn detaching_from_inside_receive() {
 /// `on_attach` is shown live, attached endpoints only; `receiver` forgets detached ones.
 #[test]
 fn on_attach_sees_only_live_attached_endpoints() {
-    let ch = Channel::new(RecordAttach::default());
-    let (_na, a) = device("a");
-    let (nb, b) = device("b");
-    let (nc, c) = device("c");
-    let (_nd, d) = device("d");
+    let world = World::headless();
+    let ch = Channel::new(RecordAttach::default(), &world);
+    let (_na, a) = device("a", &world);
+    let (nb, b) = device("b", &world);
+    let (nc, c) = device("c", &world);
+    let (_nd, d) = device("d", &world);
     let ta = ch.attach(&a).unwrap();
     let tb = ch.attach(&b).unwrap();
     let _tc = ch.attach(&c).unwrap();
@@ -163,9 +167,10 @@ fn on_attach_sees_only_live_attached_endpoints() {
 
 #[test]
 fn neighbor_pairs_of_n_endpoints() {
+    let world = World::headless();
     for n in [1usize, 2, 5] {
-        let ch = Channel::new(FixedDelay(DELAY));
-        let devs: Vec<_> = (0..n).map(|i| device(&format!("d{i}"))).collect();
+        let ch = Channel::new(FixedDelay(DELAY), &world);
+        let devs: Vec<_> = (0..n).map(|i| device(&format!("d{i}"), &world)).collect();
         for (_, d) in &devs {
             ch.attach(d).unwrap();
         }
@@ -176,14 +181,16 @@ fn neighbor_pairs_of_n_endpoints() {
 
 #[test]
 fn a_node_without_ports_has_an_empty_topology() {
-    let (node, _rx) = device("lonely");
+    let world = World::headless();
+    let (node, _rx) = device("lonely", &world);
     assert!(node.ports().is_empty() && node.neighbors().is_empty());
 }
 
 #[test]
 fn two_devices_on_one_node_and_one_channel_see_each_other() {
-    let ch = Channel::new(FixedDelay(DELAY));
-    let node = Node::new("n".into());
+    let world = World::headless();
+    let ch = Channel::new(FixedDelay(DELAY), &world);
+    let node = Node::new_in("n".into(), &world);
     let d1 = node.add(LogReceiver(Log::default()));
     let d2 = node.add(LogReceiver(Log::default()));
     let t1 = ch.attach(&d1).unwrap();
@@ -209,10 +216,11 @@ fn two_devices_on_one_node_and_one_channel_see_each_other() {
 
 #[test]
 fn neighbors_shrink_when_a_peer_detaches_or_dies() {
-    let ch = Channel::new(FixedDelay(DELAY));
-    let (na, a) = device("a");
-    let (nb, b) = device("b");
-    let (nc, c) = device("c");
+    let world = World::headless();
+    let ch = Channel::new(FixedDelay(DELAY), &world);
+    let (na, a) = device("a", &world);
+    let (nb, b) = device("b", &world);
+    let (nc, c) = device("c", &world);
     ch.attach(&a).unwrap();
     let tb = ch.attach(&b).unwrap();
     ch.attach(&c).unwrap();

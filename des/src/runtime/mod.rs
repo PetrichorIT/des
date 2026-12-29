@@ -4,7 +4,7 @@ use crate::{
     node::{self, Node, Ptr},
     runtime::{bench::Profiler, event::FutureEventSet, limit::RuntimeLimit, result::RuntimeResult},
     time::SimTime,
-    world::World,
+    world::{World, WorldEnterGuard},
 };
 #[cfg(feature = "cqueue")]
 use std::time::Duration;
@@ -67,6 +67,8 @@ pub struct Sim<A = ()> {
     pub(crate) error: Vec<Error>,
 
     world: Arc<World>,
+    #[allow(unused)]
+    guard: WorldEnterGuard,
 
     future_event_set: FutureEventSet<NetEvents>,
     param: RunParameters,
@@ -78,7 +80,6 @@ struct RunParameters {
     event_id: usize,
     itr: usize,
     quiet: bool,
-    _guard: SimGuard,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -382,7 +383,7 @@ impl<A: SimLifecycle> Sim<A> {
         self.param.itr += 1;
 
         // Let this be the only position where SimTime is changed
-        SimTime::set_now(time);
+        time.set_now(&self.world);
         event.handle(self)?;
 
         Ok(false)

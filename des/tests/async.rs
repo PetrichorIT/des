@@ -684,7 +684,7 @@ fn async_time_interval_missed_tick_behaviour() {
                 // got at 4.5, ..., 4.5, 5
                 interval.tick().await;
                 if i != 0 {
-                    assert_eq!(SimTime::now().subsec_millis(), 0);
+                    assert_eq!(SimTime::now().as_duration().subsec_millis(), 0);
                 }
             }
 

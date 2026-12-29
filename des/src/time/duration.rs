@@ -1,6 +1,8 @@
 /// A Duration type to represent a span of time.
 pub use std::time::Duration;
 
+use crate::time::nanos;
+
 use super::SimTime;
 use std::ops::{Add, AddAssign};
 
@@ -15,7 +17,7 @@ impl Add<Duration> for SimTime {
 
 impl AddAssign<Duration> for SimTime {
     fn add_assign(&mut self, rhs: Duration) {
-        self.0.add_assign(rhs);
+        self.0.add_assign(nanos(rhs));
     }
 }
 
@@ -32,7 +34,7 @@ impl Add<f64> for SimTime {
 
 impl AddAssign<f64> for SimTime {
     fn add_assign(&mut self, rhs: f64) {
-        self.0.add_assign(Duration::from_secs_f64(rhs));
+        self.0.add_assign(nanos(Duration::from_secs_f64(rhs)));
     }
 }
 

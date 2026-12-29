@@ -2,9 +2,10 @@ use super::*;
 
 #[test]
 fn the_erased_channel_answers_the_same_topology_questions() {
-    let ch = Channel::new(FixedDelay(DELAY));
-    let (_na, a) = device("a");
-    let (_nb, b) = device("b");
+    let world = World::headless();
+    let ch = Channel::new(FixedDelay(DELAY), &world);
+    let (_na, a) = device("a", &world);
+    let (_nb, b) = device("b", &world);
     let ta = ch.attach(&a).unwrap();
     let tb = ch.attach(&b).unwrap();
     let erased: Channel = ch.erased();
@@ -18,8 +19,9 @@ fn the_erased_channel_answers_the_same_topology_questions() {
 
 #[test]
 fn a_cloned_tx_is_the_same_endpoint() {
-    let ch = Channel::new(FixedDelay(DELAY));
-    let (_n, d) = device("a");
+    let world = World::headless();
+    let ch = Channel::new(FixedDelay(DELAY), &world);
+    let (_n, d) = device("a", &world);
     let tx = ch.attach(&d).unwrap();
     let copy = tx.clone();
     copy.detach();

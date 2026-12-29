@@ -220,7 +220,8 @@ impl Probe for P1 {
 }
 
 fn node_with(n: usize) -> Arc<Node> {
-    let node = Node::unnamed();
+    let world = Arc::default();
+    let node = Node::unnamed(&world);
     for i in 0..n {
         if i % 2 == 0 {
             node.add(P0(i as u64));
@@ -380,7 +381,7 @@ fn bench_setup(c: &mut Criterion) {
                     let ch = sim.channel("chan", InstantTransmission).erased();
                     let objs: Vec<_> = (0..n)
                         .map(|_| {
-                            Node::unnamed().add(Sink {
+                            Node::unnamed(&sim.world()).add(Sink {
                                 hits: Arc::new(AtomicU64::new(0)),
                             })
                         })

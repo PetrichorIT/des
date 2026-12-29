@@ -62,13 +62,10 @@ fn test_mock_output() {
         .finish();
 
     with_default(subscriber, || {
-        let sim = Sim::new(());
-        let _ = sim.seeded(123).build().run();
-
         tracing::info!(GENERAL = "Kenobi", "Hello there");
         assert_eq!(
             writer.content(),
-            "[ 0ns ] INFO tracing: Hello there GENERAL=\"Kenobi\"\n"
+            "[ ? ] INFO tracing: Hello there GENERAL=\"Kenobi\"\n"
         );
     })
 }

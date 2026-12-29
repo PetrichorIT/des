@@ -333,12 +333,14 @@ const STATE_ENDED: u8 = 2;
 impl Node {
     /// Creates a new node
     #[must_use]
-    pub fn unnamed() -> Arc<Self> {
-        Self::new(ObjectPath::default())
+    #[track_caller]
+    pub fn unnamed(world: &Arc<World>) -> Arc<Self> {
+        Self::new_in(ObjectPath::default(), world)
     }
 
     /// new
     #[must_use]
+    #[track_caller]
     pub fn new(path: ObjectPath) -> Arc<Self> {
         Self::new_in(path, &World::current())
     }
@@ -372,6 +374,7 @@ impl Node {
 
     /// A handle to the global scope of this simulation.
     #[allow(clippy::missing_panics_doc)]
+    #[track_caller]
     pub fn world(&self) -> Arc<World> {
         self.world.upgrade().expect("world dropped")
     }

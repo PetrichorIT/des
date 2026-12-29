@@ -168,8 +168,14 @@ impl<M: Medium + Object> Channel<M> {
     }
 
     #[cfg(test)]
-    pub(crate) fn new(medium: M) -> Channel<M> {
-        Self::named("anon".into(), medium, &Arc::default())
+    pub(crate) fn new(medium: M, world: &Arc<World>) -> Channel<M> {
+        let id = world.next_node_id();
+        let node = Node::new_in(format!("test-chan-{id}").into(), world);
+        let medium = node.add(medium);
+        let core = node.add(ChannelCore::new());
+
+        world.add(node);
+        Channel { core, medium }
     }
 }
 

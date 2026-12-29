@@ -42,7 +42,7 @@ impl Clone for Header {
         Self {
             id: self.id,
             kind: self.kind,
-            creation_time: SimTime::now(),
+            creation_time: SimTime::try_now().unwrap_or(SimTime::ZERO),
             send_time: self.send_time,
             src: self.src,
             dst: self.dst,
@@ -55,7 +55,7 @@ impl Default for Header {
         Self {
             id: 0,
             kind: 0,
-            creation_time: SimTime::now(),
+            creation_time: SimTime::try_now().unwrap_or(SimTime::ZERO),
             send_time: SimTime::MIN,
             src: None,
             dst: None,

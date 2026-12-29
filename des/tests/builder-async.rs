@@ -49,7 +49,10 @@ fn builder_async_fn_sleep() {
             let t2 = t2.clone();
             async move {
                 sleep(Duration::from_secs(10)).await;
-                t2.store(SimTime::now().as_secs() as u16, Ordering::SeqCst);
+                t2.store(
+                    SimTime::now().as_duration().as_secs() as u16,
+                    Ordering::SeqCst,
+                );
             }
         }),
     );

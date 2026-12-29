@@ -39,7 +39,7 @@ use std::{
     any::Any,
     cell::{Cell, RefCell},
     collections::VecDeque,
-    fmt, mem,
+    fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, OnceLock, PoisonError, Weak,
@@ -56,7 +56,7 @@ use tokio::{
 use crate::{
     node::{Me, Object, Ptr, WeakPtr},
     runtime::{NetEvents, NodeEvent, NodeEventKind},
-    time::{Driver, SimTime, TimerSlot},
+    time::{SimTime, TimeDriver, TimerSlot},
 };
 
 use super::Node;
@@ -70,7 +70,7 @@ pub(super) struct Exec {
     /// Held for the duration of a drain (serializes drains) and by shutdown.
     pub rt: Mutex<Option<Runtime>>,
     pub closed: AtomicBool,
-    pub driver: Mutex<Option<Driver>>,
+    pub driver: TimeDriver,
     pub joining: Mutex<Vec<JoinHandle<()>>>,
 
     pub initiator: Mutex<Option<Initiator>>,
@@ -86,7 +86,7 @@ pub enum Initiator {
     Node(Weak<Node>),
 }
 
-unsafe impl Send for Driver {}
+unsafe impl Send for TimeDriver {}
 
 impl Exec {
     pub(super) fn is_live(&self) -> bool {
@@ -128,7 +128,6 @@ impl Exec {
 
             let _ = self.handle.set(rt.handle().clone());
             *g = Some(rt);
-            *self.driver.lock().unwrap() = Some(Driver::new()); // TODO: no really sync
         }
 
         Ok(self.handle.get().expect("set above").clone())
@@ -254,6 +253,10 @@ impl Node {
             .clone()
     }
 
+    pub(crate) fn with_driver<R>(&self, f: impl FnOnce(&TimeDriver) -> R) -> R {
+        f(&self.exec.driver)
+    }
+
     /// Spawn a future on this node's runtime, creating the runtime on first use. The
     /// task first runs at the next drain: the end of the enclosing `dispatch`, or an
     /// explicit [`Node::drain`] (setup-time spawns therefore run when `sim_start` ends).
@@ -271,7 +274,12 @@ impl Node {
 
     /// TODO: doc
     pub fn execute<R>(self: &Arc<Self>, f: impl FnOnce() -> R) -> R {
-        self.rt_dispatch(unsafe { mem::transmute(&()) }, f)
+        let active = Node::try_current().map_or_default(|a| Arc::downgrade(&a));
+        let guard = NodeActiveGuard::activate(self, Initiator::Node(active));
+        let r = self.rt_dispatch(&guard, f);
+        self.finish(guard);
+
+        r
     }
 
     #[allow(clippy::unused_self)]
@@ -475,51 +483,46 @@ impl Node {
     }
 
     fn driver_wakup_handles(&self) {
-        let driver = self.exec.driver.lock().unwrap().take();
-        if let Some(mut driver) = driver {
+        self.with_driver(|driver| {
             let bumpable = driver.bump();
-            if driver.next_wakeup <= SimTime::now() {
-                driver.next_wakeup = SimTime::MAX;
+            let mut next_wakeup = driver
+                .next_wakeup
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if *next_wakeup <= SimTime::now() {
+                *next_wakeup = SimTime::MAX;
             }
             bumpable.into_iter().for_each(TimerSlot::wake_all);
-            driver.set();
-        } else {
-            eprintln!("no timer driver @ driver wakeup handles");
-        }
+        });
     }
 
     fn driver_schedule_wakeups(self: &Arc<Self>) {
-        let Some(mut driver) = Driver::unset() else {
-            // Somebody stole our driver
-            #[cfg(feature = "log-internal")]
-            tracing::error!("IO time driver missing after event execution");
+        self.with_driver(|driver| {
+            let mut next_wakeup = driver
+                .next_wakeup
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(next) = driver.next()
+                && next < *next_wakeup
+            {
+                #[cfg(feature = "log-internal")]
+                tracing::trace!(
+                    "scheduling new wakeup at {} (prev {})",
+                    next_wakeup,
+                    driver.next_wakeup
+                );
 
-            *self.exec.driver.lock().unwrap() = Some(Driver::new());
-            return;
-        };
+                *next_wakeup = next;
 
-        if let Some(next_wakeup) = driver.next()
-            && next_wakeup < driver.next_wakeup
-        {
-            #[cfg(feature = "log-internal")]
-            tracing::trace!(
-                "scheduling new wakeup at {} (prev {})",
-                next_wakeup,
-                driver.next_wakeup
-            );
-
-            driver.next_wakeup = next_wakeup;
-
-            self.world().schedule_event(
-                NetEvents::NodeEvent(NodeEvent {
-                    node: self.clone(),
-                    kind: NodeEventKind::Wakeup,
-                }),
-                next_wakeup,
-            );
-        }
-
-        *self.exec.driver.lock().unwrap() = Some(driver);
+                self.world().schedule_event(
+                    NetEvents::NodeEvent(NodeEvent {
+                        node: self.clone(),
+                        kind: NodeEventKind::Wakeup,
+                    }),
+                    next,
+                );
+            }
+        });
     }
 }
 

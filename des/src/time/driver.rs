@@ -1,19 +1,22 @@
+use crate::node::Node;
+
 use super::SimTime;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt::{self, Debug};
-use std::sync::{Arc, Weak};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::Waker;
 
-thread_local! {
-    static TIME_CTX: RefCell<Option<Driver>> = const { RefCell::new(None)}
-}
-
 #[derive(Debug)]
-pub(crate) struct Driver {
-    pub(crate) next_wakeup: SimTime,
+pub(crate) struct TimeDriver {
+    pub(crate) next_wakeup: Mutex<SimTime>,
+    pub(crate) sleep_id: AtomicUsize,
     pub(super) queue: Arc<TimerQueue>,
 }
+
+unsafe impl Send for TimerQueue {}
+unsafe impl Sync for TimerQueue {}
 
 #[derive(Debug)]
 pub(super) struct TimerQueue {
@@ -61,20 +64,21 @@ impl Drop for TimerSlotEntryHandle {
     }
 }
 
-impl Driver {
-    pub(crate) fn new() -> Self {
+impl Default for TimeDriver {
+    fn default() -> Self {
         Self {
-            next_wakeup: SimTime::MAX,
+            next_wakeup: Mutex::new(SimTime::MAX),
+            sleep_id: AtomicUsize::new(0),
             queue: Arc::new(TimerQueue::new()),
         }
     }
+}
 
-    pub(crate) fn set(self) -> Option<Driver> {
-        TIME_CTX.with(|ctx| ctx.borrow_mut().replace(self))
-    }
-
-    pub(crate) fn unset() -> Option<Driver> {
-        TIME_CTX.with(|ctx| ctx.borrow_mut().take())
+impl TimeDriver {
+    /// TODO: Check whether per-node sleepd IDs are strong enough or we
+    /// need to mixin some node-id
+    pub(crate) fn next_sleep_id(&self) -> usize {
+        self.sleep_id.fetch_add(1, Ordering::SeqCst)
     }
 
     pub(crate) fn next(&self) -> Option<SimTime> {
@@ -85,13 +89,8 @@ impl Driver {
         self.queue.bump()
     }
 
-    pub(super) fn with_current<R>(f: impl FnOnce(&mut Driver) -> R) -> R {
-        TIME_CTX.with(|ctx| {
-            f(ctx
-                .borrow_mut()
-                .as_mut()
-                .expect("no IO time driver provided"))
-        })
+    pub(super) fn with_current<R>(f: impl FnOnce(&TimeDriver) -> R) -> R {
+        Node::current().with_driver(f)
     }
 }
 

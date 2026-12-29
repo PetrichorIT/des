@@ -1,12 +1,13 @@
 //! World
 
 use std::{
-    cell::OnceCell,
+    cell::RefCell,
     fmt,
+    ops::Deref,
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU32, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak,
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
 };
 
@@ -36,6 +37,7 @@ pub struct World {
     dir: Mutex<Option<PathBuf>>,
     default_unwind_behaviour: Mutex<UnwindBehaviour>,
 
+    pub(crate) t_now: AtomicU64,
     pub(crate) rng: RngBox,
     pub(crate) exec: EventExecutionContext,
 }
@@ -55,14 +57,127 @@ impl fmt::Debug for RngBox {
 }
 
 thread_local! {
-    static CURRENT: OnceCell<Arc<World>> = const { OnceCell::new() }
+    static CURRENT: RefCell<Option<Arc<World>>> = const { RefCell::new(None) }
+}
+
+static ALL_WORLDS: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
+
+struct Entry {
+    world: Weak<World>,
+    scopes: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct WorldEnterGuard {
+    world: Arc<World>,
+    prev: Option<Arc<World>>,
+}
+
+impl WorldEnterGuard {
+    fn enter(world: &Arc<World>) -> Self {
+        world.register();
+        let mut scope = WorldEnterGuard {
+            world: world.clone(),
+            prev: None,
+        };
+        scope.prev = CURRENT.with(|c| c.replace(Some(world.clone())));
+        scope
+    }
+}
+
+impl Deref for WorldEnterGuard {
+    type Target = Arc<World>;
+    fn deref(&self) -> &Self::Target {
+        &self.world
+    }
+}
+
+impl Drop for WorldEnterGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        // The key is gone during thread teardown; then there is nothing to restore.
+        let _ = CURRENT.try_with(|c| *c.borrow_mut() = prev);
+        self.world.unregister();
+    }
 }
 
 impl World {
+    /// Enters the exclusive section of a world.
+    pub fn enter<R>(self: &Arc<Self>, f: impl FnOnce() -> R) -> R {
+        let _guard = self.enter_guard();
+        f()
+    }
+
+    pub(crate) fn enter_guard(self: &Arc<World>) -> WorldEnterGuard {
+        WorldEnterGuard::enter(self)
+    }
+
     /// Retrieves the world instance.
+    ///
+    /// # Panics
+    ///
+    /// This function panics if there is no world active on this
+    /// thread.
     #[must_use]
+    #[track_caller]
     pub fn current() -> Arc<World> {
-        CURRENT.with(|c| c.get_or_init(Arc::default).clone())
+        Self::try_current().expect("no world is active on this thread")
+    }
+
+    /// Tries to retrieve the current world ctx.
+    pub fn try_current() -> Option<Arc<World>> {
+        if let Ok(Some(w)) = CURRENT.try_with(|c| c.borrow().clone()) {
+            return Some(w);
+        }
+
+        let active = ALL_WORLDS.read().unwrap_or_else(PoisonError::into_inner);
+        let mut live = active.iter().filter_map(|e| e.world.upgrade());
+        match (live.next(), live.next()) {
+            (Some(w), None) => Some(w),
+            _ => None,
+        }
+    }
+
+    fn register(self: &Arc<World>) {
+        let mut active = ALL_WORLDS.write().unwrap_or_else(PoisonError::into_inner);
+        active.retain(|e| e.world.strong_count() > 0);
+        match active
+            .iter_mut()
+            .find(|e| e.world.as_ptr() == Arc::as_ptr(self))
+        {
+            Some(e) => e.scopes += 1,
+            None => active.push(Entry {
+                world: Arc::downgrade(self),
+                scopes: 1,
+            }),
+        }
+    }
+
+    fn unregister(self: &Arc<World>) {
+        let mut active = ALL_WORLDS.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(i) = active
+            .iter()
+            .position(|e| e.world.as_ptr() == Arc::as_ptr(self))
+        {
+            active[i].scopes -= 1;
+            if active[i].scopes == 0 {
+                active.swap_remove(i);
+            }
+        }
+    }
+
+    /// A headless world, that occupies the current world slote
+    #[cfg(test)]
+    pub(crate) fn headless() -> WorldEnterGuard {
+        let world = Arc::new(World::default());
+        world.enter_guard()
+    }
+
+    /// Indicates whether this world is the process wide world.
+    ///
+    /// Usually true, but not in tests.
+    pub fn is_public(self: &Arc<World>) -> bool {
+        CURRENT.with(|g| g.borrow().as_ref().is_some_and(|p| Arc::ptr_eq(self, p)))
     }
 
     pub(crate) fn next_node_id(&self) -> u32 {
@@ -82,13 +197,6 @@ impl World {
             .default_unwind_behaviour
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = bh;
-    }
-
-    /// Indicates whether this world is the process wide world.
-    ///
-    /// Usually true, but not in tests.
-    pub fn is_public(self: &Arc<World>) -> bool {
-        CURRENT.with(|g| g.get().is_some_and(|p| Arc::ptr_eq(self, p)))
     }
 
     /// Registers a new node with the global registry.

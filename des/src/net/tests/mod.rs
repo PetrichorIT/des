@@ -16,6 +16,7 @@ use crate::{
     },
     node::{Node, Object, Ptr},
     time::SimTime,
+    world::World,
 };
 
 mod attach;
@@ -198,8 +199,8 @@ impl Receiver for PingPong {
 object!(PingPong: Receiver);
 
 /// A device without a `Sim`, for tests that only look at structure.
-fn device(name: &str) -> (Arc<Node>, Ptr<LogReceiver>) {
-    let node = Node::new(name.into());
+fn device(name: &str, world: &Arc<World>) -> (Arc<Node>, Ptr<LogReceiver>) {
+    let node = Node::new_in(name.into(), world);
     let rx = node.add(LogReceiver(Log::default()));
     (node, rx)
 }

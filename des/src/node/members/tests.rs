@@ -343,7 +343,10 @@ mod meta {
 mod table {
     use std::any::TypeId;
 
-    use crate::node::{Node, members::ValueField};
+    use crate::{
+        node::{Node, members::ValueField},
+        world::World,
+    };
 
     use super::*;
 
@@ -387,7 +390,8 @@ mod table {
 
     #[test]
     fn dyn_members_is_macro_registered() {
-        let node = Node::unnamed();
+        let world = World::headless();
+        let node = Node::unnamed(&world);
         let e = node.add(Eth::new());
         assert!(e.cast::<dyn Members>().is_some());
         let all = node.get_all::<dyn Members>();
@@ -399,7 +403,8 @@ mod table {
 
     #[test]
     fn an_object_without_the_view_is_not_found_as_members() {
-        let node = Node::unnamed();
+        let world = World::headless();
+        let node = Node::unnamed(&world);
         let b = node.add(Bare);
         node.add(Eth::new());
         assert!(b.cast::<dyn Members>().is_none());
@@ -408,7 +413,8 @@ mod table {
 
     #[test]
     fn macro_registered_extra_traits() {
-        let node = Node::unnamed();
+        let world = World::headless();
+        let node = Node::unnamed(&world);
         node.add(Eth::new());
         assert_eq!(node.get_unique::<dyn Extra>().unwrap().hello(), "eth");
         assert_eq!(node.get_all::<dyn Members>().len(), 1);
@@ -550,9 +556,12 @@ mod visit {
 }
 
 mod capabilities {
-    use crate::node::{
-        Node,
-        members::{MembersExt, yaml::int},
+    use crate::{
+        node::{
+            Node,
+            members::{MembersExt, yaml::int},
+        },
+        world::World,
     };
 
     use super::*;
@@ -641,7 +650,8 @@ mod capabilities {
 
     #[test]
     fn the_helpers_work_through_a_trait_object() {
-        let node = Node::unnamed();
+        let world = World::headless();
+        let node = Node::unnamed(&world);
         node.add(Acc::new());
         let p = node.get_unique::<dyn Members>().unwrap();
         assert_eq!(p.observable_names(), ["Noted"]);
@@ -652,24 +662,28 @@ mod capabilities {
 mod selecting {
     use std::any::TypeId;
 
-    use crate::node::{
-        Node, Ptr,
-        members::{MembersExt, SelectError, config::Configurable, yaml::int},
+    use crate::{
+        node::{
+            Node, Ptr,
+            members::{MembersExt, SelectError, config::Configurable, yaml::int},
+        },
+        world::{World, WorldEnterGuard},
     };
 
     use super::*;
 
-    fn node_with_two_eth() -> (Arc<Node>, Ptr<Eth>, Ptr<Eth>) {
-        let node = Node::unnamed();
+    fn node_with_two_eth() -> (Arc<Node>, Ptr<Eth>, Ptr<Eth>, WorldEnterGuard) {
+        let world = World::headless();
+        let node = Node::unnamed(&world);
         let a = node.add(Eth::new());
         let _ = node.add(Acc::new());
         let b = node.add(Eth::new());
-        (node, a, b)
+        (node, a, b, world)
     }
 
     #[test]
     fn by_full_name_and_by_short_name() {
-        let (node, a, b) = node_with_two_eth();
+        let (node, a, b, _g) = node_with_two_eth();
         for pat in ["net::Eth", "Eth"] {
             let got = node.select(pat, |_| true).unwrap();
             assert_eq!(
@@ -682,7 +696,7 @@ mod selecting {
 
     #[test]
     fn no_match_wrong_type() {
-        let (node, ..) = node_with_two_eth();
+        let (node, _, _, _g) = node_with_two_eth();
         for pat in ["Nope", "eth", "net", "", "Acc2"] {
             assert_eq!(
                 node.select(pat, |_| true).err(),
@@ -690,15 +704,16 @@ mod selecting {
                 "{pat:?}"
             );
         }
+
         assert_eq!(
-            Node::unnamed().select("Eth", |_| true).err(),
+            Node::unnamed(&node.world()).select("Eth", |_| true).err(),
             Some(SelectError::NoMatch)
         );
     }
 
     #[test]
     fn filtering() {
-        let (node, a, _) = node_with_two_eth();
+        let (node, a, _, _g) = node_with_two_eth();
         let only_first = node
             .select("Eth", |m| {
                 m.type_info().type_id == TypeId::of::<Eth>()
@@ -721,7 +736,8 @@ mod selecting {
 
     #[test]
     fn type_ambiguity() {
-        let node = Node::unnamed();
+        let world = World::headless();
+        let node = Node::unnamed(&world);
         node.add(TwinA {
             me: Me::new(),
             v: Prop::new(0),
@@ -745,7 +761,8 @@ mod selecting {
 
     #[test]
     fn filter_resolves_ambiguity() {
-        let node = Node::unnamed();
+        let world = World::headless();
+        let node = Node::unnamed(&world);
         node.add(TwinA {
             me: Me::new(),
             v: Prop::new(0),
@@ -763,7 +780,8 @@ mod selecting {
 
     #[test]
     fn short_name_ambiguity() {
-        let node = Node::unnamed();
+        let world = World::headless();
+        let node = Node::unnamed(&world);
         node.add(Eth::new());
         node.add(WifiEth {
             me: Me::new(),
@@ -778,7 +796,8 @@ mod selecting {
 
     #[test]
     fn bare_objects_are_ignored() {
-        let node = Node::unnamed();
+        let world = World::headless();
+        let node = Node::unnamed(&world);
         node.add(Bare);
         assert_eq!(
             node.select("Bare", |_| true).err(),
@@ -788,7 +807,7 @@ mod selecting {
 
     #[test]
     fn select_provides_exact_pointer() {
-        let (node, a, _) = node_with_two_eth();
+        let (node, a, _, _g) = node_with_two_eth();
         let got = node.select("net::Eth", |_| true).unwrap();
         assert!(got[0].node().same(&node));
         assert_eq!(got[0].type_info().name, "net::Eth");
@@ -809,7 +828,7 @@ mod selecting {
 
     #[test]
     fn basic_index_subselector() {
-        let (node, _, b) = node_with_two_eth();
+        let (node, _, b, _g) = node_with_two_eth();
         b.name.set("eth4".into()).unwrap();
 
         let got = node
@@ -831,7 +850,8 @@ mod selecting {
     #[test]
     #[ignore = "TBD"]
     fn filter_resolved_type_ambiguity_and_index_subselector() {
-        let node = Node::unnamed();
+        let world = World::headless();
+        let node = Node::unnamed(&world);
         node.add(TwinA {
             me: Me::new(),
             v: Prop::new(0),
@@ -855,7 +875,7 @@ mod selecting {
 
     #[test]
     fn index_subseletor_retains_indexes_even_with_filter() {
-        let (node, a, b) = node_with_two_eth();
+        let (node, a, b, _g) = node_with_two_eth();
         let n0 = node.select("Eth[0]", |_| true).unwrap();
         assert_eq!(n0.len(), 1);
         assert!(Ptr::ptr_eq(&n0[0], &a));
@@ -867,7 +887,7 @@ mod selecting {
 
     #[test]
     fn explicit_all_subselector() {
-        let (node, _, _) = node_with_two_eth();
+        let (node, _, _, _g) = node_with_two_eth();
         let explicit = node.select("Eth[*]", |_| true).unwrap();
         let implicit = node.select("Eth", |_| true).unwrap();
 

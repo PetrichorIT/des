@@ -32,8 +32,8 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
 
 use std::fmt::{Debug, Display};
-use std::ops::{Deref, Div, Sub, SubAssign};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::ops::{Div, Sub, SubAssign};
+use std::sync::atomic::Ordering;
 
 pub mod error;
 
@@ -49,14 +49,35 @@ pub use timeout::*;
 mod interval;
 pub use interval::*;
 
-static SIMTIME: (AtomicU64, AtomicU32) = (AtomicU64::new(0), AtomicU32::new(0));
+use crate::world::World;
 
-///
-/// A specific point of time in the simulation.
-///
+/// A specific point of time in the simulation, nanosecond percision.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
-pub struct SimTime(Duration);
+pub struct SimTime(u64);
+
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+#[track_caller]
+const fn nanos(dur: Duration) -> u64 {
+    debug_assert!(
+        dur.as_nanos() <= u64::MAX as u128,
+        "cannot repr this timestamp",
+    );
+    dur.as_nanos() as u64
+}
+
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+#[track_caller]
+const fn try_nanos(dur: Duration) -> Option<u64> {
+    let nanos = dur.as_nanos();
+    if nanos <= u64::MAX as u128 {
+        Some(nanos as u64)
+    } else {
+        None
+    }
+}
 
 impl SimTime {
     /// Returns an instant corresponding to "now" in the simulation context.
@@ -69,27 +90,33 @@ impl SimTime {
     /// let now = SimTime::now();
     /// ```
     #[must_use]
+    #[track_caller]
     pub fn now() -> Self {
-        SimTime(Duration::new(
-            SIMTIME.0.load(Ordering::SeqCst),
-            SIMTIME.1.load(Ordering::SeqCst),
-        ))
+        SimTime(World::current().t_now.load(Ordering::Acquire))
     }
 
-    ///
-    /// Sets the sim time
-    ///
-    pub(crate) fn set_now(time: SimTime) {
-        SIMTIME.0.store(time.as_secs(), Ordering::SeqCst);
-        SIMTIME.1.store(time.subsec_nanos(), Ordering::SeqCst);
+    /// Returns an instant corresponding to "now" in the simulation context. If no
+    /// context exists returns `None`.
+    #[must_use]
+    pub fn try_now() -> Option<Self> {
+        World::try_current().map(|world| SimTime(world.t_now.load(Ordering::Acquire)))
     }
 
-    ///
+    /// Sets the now-time
+    pub fn set_now(self, world: &World) {
+        world.t_now.store(self.0, Ordering::Release);
+    }
+
     /// Constructs an instance of `SimTime` from a give duration since `SimTime::ZERO`.
-    ///
     #[must_use]
     pub const fn from_duration(duration: Duration) -> Self {
-        Self(duration)
+        Self(nanos(duration))
+    }
+
+    /// Returns the timestamp in Duration repr.
+    #[must_use]
+    pub const fn as_duration(&self) -> Duration {
+        Duration::from_nanos(self.0)
     }
 
     ///
@@ -128,7 +155,7 @@ impl SimTime {
     /// or None if that instant is later than this one.
     #[must_use]
     pub fn checked_duration_since(&self, earlier: SimTime) -> Option<Duration> {
-        self.0.checked_sub(earlier.0)
+        self.0.checked_sub(earlier.0).map(Duration::from_nanos)
     }
 
     /// Returns the amount of time elapsed from another instant to this one,
@@ -149,7 +176,7 @@ impl SimTime {
     /// otherwise.
     #[must_use]
     pub fn checked_add(&self, duration: Duration) -> Option<SimTime> {
-        self.0.checked_add(duration).map(SimTime)
+        self.0.checked_add(try_nanos(duration)?).map(SimTime)
     }
 
     /// Returns `Some(t)` where `t` is the time `self - duration` if `t` can be represented as
@@ -157,18 +184,18 @@ impl SimTime {
     /// otherwise.
     #[must_use]
     pub fn checked_sub(&self, duration: Duration) -> Option<SimTime> {
-        self.0.checked_sub(duration).map(SimTime)
+        self.0.checked_sub(try_nanos(duration)?).map(SimTime)
     }
 }
 
 // # Custom Additions
 impl SimTime {
     /// The smallest instance of a [`SimTime`].
-    pub const ZERO: SimTime = SimTime(Duration::ZERO);
+    pub const ZERO: SimTime = SimTime(0);
     /// The smallest valid instance of a [`SimTime`].
-    pub const MIN: SimTime = SimTime(Duration::ZERO);
+    pub const MIN: SimTime = SimTime(u64::MIN);
     /// The greatest instance of a [`SimTime`].
-    pub const MAX: SimTime = SimTime(Duration::MAX);
+    pub const MAX: SimTime = SimTime(u64::MAX);
 }
 
 // Serialize
@@ -178,12 +205,13 @@ impl Serialize for SimTime {
     where
         S: serde::Serializer,
     {
+        let dur = self.as_duration();
         if serializer.is_human_readable() {
-            serializer.serialize_f64(self.as_secs_f64())
+            serializer.serialize_f64(dur.as_secs_f64())
         } else {
             let mut map = serializer.serialize_map(Some(2))?;
-            map.serialize_entry("secs", &self.as_secs())?;
-            map.serialize_entry("nanos", &self.subsec_nanos())?;
+            map.serialize_entry("secs", &dur.as_secs())?;
+            map.serialize_entry("nanos", &dur.subsec_nanos())?;
             map.end()
         }
     }
@@ -233,14 +261,14 @@ impl<'de> Deserialize<'de> for SimTime {
 
 impl PartialEq<f64> for SimTime {
     fn eq(&self, other: &f64) -> bool {
-        let diff = (self.0.as_secs_f64() - *other).abs();
+        let diff = (self.as_duration().as_secs_f64() - *other).abs();
         diff < f64::EPSILON
     }
 }
 
 impl PartialEq<Duration> for SimTime {
     fn eq(&self, other: &Duration) -> bool {
-        self.0.eq(other)
+        Duration::from_nanos(self.0).eq(other)
     }
 }
 
@@ -273,7 +301,7 @@ impl Div<SimTime> for SimTime {
     type Output = f64;
 
     fn div(self, rhs: SimTime) -> Self::Output {
-        self.0.as_secs_f64() / rhs.0.as_secs_f64()
+        self.as_duration().as_secs_f64() / rhs.as_duration().as_secs_f64()
     }
 }
 
@@ -281,30 +309,30 @@ impl Div<f64> for SimTime {
     type Output = SimTime;
 
     fn div(self, rhs: f64) -> Self::Output {
-        Self::from(self.0.as_secs_f64() / rhs)
+        Self::from(self.as_duration().as_secs_f64() / rhs)
     }
 }
 
 // DEREF
 
-impl Deref for SimTime {
-    type Target = Duration;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
+// impl Deref for SimTime {
+//     type Target = Duration;
+//     fn deref(&self) -> &Self::Target {
+//         &self.0
+//     }
+// }
 
 // FMT
 
 impl Debug for SimTime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        Debug::fmt(&self.0, f)
+        self.as_duration().fmt(f)
     }
 }
 
 impl Display for SimTime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        Debug::fmt(&self.0, f)
+        self.as_duration().fmt(f)
     }
 }
 
@@ -312,13 +340,13 @@ impl Display for SimTime {
 
 impl From<SimTime> for f64 {
     fn from(this: SimTime) -> Self {
-        this.0.as_secs_f64()
+        this.as_duration().as_secs_f64()
     }
 }
 
 impl From<f64> for SimTime {
     fn from(value: f64) -> Self {
-        SimTime(Duration::from_secs_f64(value))
+        SimTime(nanos(Duration::from_secs_f64(value)))
     }
 }
 

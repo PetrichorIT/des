@@ -74,7 +74,11 @@ where
         let dimmed = Style::new().dimmed();
         let bold = Style::new().bold();
 
-        maybe_ansi!(dimmed, ansi, writer: "[ {:?} ] ", SimTime::now())?;
+        if let Some(time) = SimTime::try_now() {
+            maybe_ansi!(dimmed, ansi, writer: "[ {time} ] ")?;
+        } else {
+            maybe_ansi!(dimmed, ansi, writer: "[ ? ] ")?;
+        }
 
         let style = match *meta.level() {
             Level::TRACE => Style::new().fg(Color::Cyan),
