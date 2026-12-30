@@ -83,42 +83,40 @@ enum State {
 }
 
 impl Sim {
-    ///
     /// Returns the number of events that were dispatched on this [`Sim`] instance.
-    ///
+    #[must_use]
     #[inline]
     pub fn num_events_scheduled(&self) -> usize {
         self.param.event_id
     }
 
-    ///
     /// Returns the number of events that were recieved & handled on this [`Sim`] instance.
-    ///
+    #[must_use]
     pub fn num_events_dispatched(&self) -> usize {
         self.param.itr
     }
 
-    ///
     /// Returns the number of events that are remaining to be dispatched on this [`Sim`] instance.
-    ///
+    #[must_use]
     pub fn num_events_remaining(&self) -> usize {
         self.future_event_set.len()
     }
 
-    ///
     /// Returns the current simulation time.
-    ///
     #[allow(clippy::unused_self)]
+    #[must_use]
     pub fn sim_time(&self) -> SimTime {
         SimTime::now()
     }
 
     /// Indicates whether the simulation was already started.
+    #[must_use]
     pub fn was_started(&self) -> bool {
         matches!(self.param.state, State::Running)
     }
 
     /// Indicates whether the simulation has reached its limit.
+    #[must_use]
     pub fn has_reached_limit(&self) -> bool {
         self.param
             .limit
@@ -418,6 +416,7 @@ impl Sim {
     }
 
     /// Returns a handle to the simulation globals.
+    #[must_use]
     pub fn world(&self) -> Arc<World> {
         self.world.clone()
     }

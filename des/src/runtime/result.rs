@@ -2,6 +2,7 @@ use crate::{Failure, Sim, time::SimTime};
 
 /// The result of a simulation run.
 #[derive(Debug)]
+#[must_use]
 pub struct RuntimeResult {
     /// The application instance.
     pub app: Sim,
@@ -26,7 +27,6 @@ impl RuntimeResult {
     ///
     /// Panics if any errors occurred during simulation.
     #[track_caller]
-    #[must_use]
     pub fn assert_no_err(self) -> Self {
         if let Some(error) = self.error {
             panic!("unwraped with errors: {error:?}");

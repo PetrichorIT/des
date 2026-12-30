@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::node::proc::{DRAIN_ROUNDS, RuntimeClosed, SpawnError};
+use crate::node::exec::{DRAIN_ROUNDS, RuntimeClosed, SpawnError};
 use crate::node::{Me, Node, NodePtr, Object};
 use crate::world::World;
 

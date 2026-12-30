@@ -8,7 +8,7 @@ use crate::{
     Error, ErrorKind, Failure, JoinErrorKind,
     node::{
         Member, Node, STATE_CREATED, STATE_ENDED, STATE_STARTED,
-        proc::{Harness, Initiator, NodeActiveGuard},
+        exec::{Harness, Initiator, NodeActiveGuard},
     },
     runtime::NodeEventKind,
 };

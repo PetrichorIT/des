@@ -54,6 +54,12 @@ pub struct SimBuilder {
     world: WorldEnterGuard,
 }
 
+impl Default for SimBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SimBuilder {
     /// Creates a new simulation builder with the given application.
     pub fn new() -> Self {
@@ -122,6 +128,7 @@ impl SimBuilder {
     }
 
     /// Builds the simulation with the given application.
+    #[must_use]
     pub fn build(self) -> Sim {
         let future_event_set = FutureEventSet::new_with(&self);
         self.start_time.set_now(&self.world);
@@ -144,6 +151,7 @@ impl SimBuilder {
 
 impl SimBuilder {
     /// Retrieves the globals for the simulation.
+    #[must_use]
     pub fn world(&self) -> Arc<World> {
         self.world.clone()
     }
@@ -198,6 +206,7 @@ impl SimBuilder {
 
     /// Returns the contained `Sim`, ending the building phase.
     #[deprecated]
+    #[must_use]
     pub fn freeze(self) -> Sim {
         self.build()
     }

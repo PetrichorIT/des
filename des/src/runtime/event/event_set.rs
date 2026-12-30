@@ -205,7 +205,7 @@ mod cqueue_impl {
 
         #[allow(clippy::needless_pass_by_value)]
         pub(crate) fn add(&mut self, time: SimTime, event: impl Into<E>) {
-            self.inner.add(time.nanos() as u128, event.into());
+            self.inner.add(u128::from(time.nanos()), event.into());
         }
     }
 }

@@ -290,7 +290,7 @@ struct Wrap {
 }
 impl Wake for Wrap {
     fn wake(self: Arc<Self>) {
-        self.wake_by_ref()
+        self.wake_by_ref();
     }
     fn wake_by_ref(self: &Arc<Self>) {
         self.flags.dirty.store(true, Ordering::Release);

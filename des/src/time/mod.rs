@@ -80,7 +80,7 @@ const fn try_nanos(dur: Duration) -> Option<u64> {
 }
 
 impl SimTime {
-    pub(crate) fn nanos(&self) -> u64 {
+    pub(crate) fn nanos(self) -> u64 {
         self.0
     }
 

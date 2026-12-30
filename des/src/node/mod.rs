@@ -33,11 +33,11 @@ use std::{
 
 use des_sync_utils::RwLock;
 
-use crate::{ObjectPath, node::proc::Exec, world::World};
+use crate::{ObjectPath, node::exec::Exec, world::World};
 
 mod api;
+mod exec;
 mod lifecycle;
-mod proc;
 mod ptr;
 
 pub mod members;
@@ -49,7 +49,7 @@ mod macros;
 mod tests;
 
 pub use self::api::*;
-pub use self::proc::*;
+pub use self::exec::*;
 pub use self::ptr::*;
 
 type AnyBox = Box<dyn Any + Send + Sync>;
