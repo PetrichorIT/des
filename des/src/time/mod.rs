@@ -96,14 +96,14 @@ impl SimTime {
     #[must_use]
     #[track_caller]
     pub fn now() -> Self {
-        SimTime(World::current().t_now.load(Ordering::Acquire))
+        SimTime(World::with_current(|w| w.t_now.load(Ordering::Acquire)))
     }
 
     /// Returns an instant corresponding to "now" in the simulation context. If no
     /// context exists returns `None`.
     #[must_use]
     pub fn try_now() -> Option<Self> {
-        World::try_current().map(|world| SimTime(world.t_now.load(Ordering::Acquire)))
+        World::try_with_current(|w| w.t_now.load(Ordering::Acquire)).map(SimTime)
     }
 
     /// Sets the now-time

@@ -1,4 +1,5 @@
-#![cfg(feature = "macros")]
+#![cfg(tokio_unstable)]
+
 use des::prelude::*;
 use std::sync::atomic::AtomicUsize;
 

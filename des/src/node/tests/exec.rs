@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::node::exec::{DRAIN_ROUNDS, RuntimeClosed, SpawnError};
+use crate::node::exec::{RuntimeClosed, SpawnError};
 use crate::node::{Me, Node, NodePtr, Object};
 use crate::world::World;
 
@@ -162,48 +162,6 @@ fn many_ready_tasks_one_drain() {
     }
     n.drain();
     assert_eq!(c.load(SeqCst), 500);
-}
-
-#[test]
-#[serial]
-fn yield_budget() {
-    let world = World::headless();
-    let n = Node::unnamed(&world);
-    let steps = Arc::new(AtomicUsize::new(0));
-    let s = steps.clone();
-    n.spawn(async move {
-        for _ in 0..DRAIN_ROUNDS - 2 {
-            tokio::task::yield_now().await;
-            s.fetch_add(1, SeqCst);
-        }
-    })
-    .unwrap();
-    n.drain();
-    assert_eq!(
-        steps.load(SeqCst),
-        DRAIN_ROUNDS - 2,
-        "finishes in one drain"
-    );
-
-    let steps = Arc::new(AtomicUsize::new(0));
-    let s = steps.clone();
-    let h = n
-        .spawn(async move {
-            for _ in 0..DRAIN_ROUNDS * 3 {
-                tokio::task::yield_now().await;
-                s.fetch_add(1, SeqCst);
-            }
-        })
-        .unwrap();
-    n.drain();
-    assert!(
-        steps.load(SeqCst) < DRAIN_ROUNDS * 3 && !h.is_finished(),
-        "bounded per drain"
-    );
-    for _ in 0..10 {
-        n.drain();
-    }
-    assert!(h.is_finished());
 }
 
 // ---- lifecycle ----

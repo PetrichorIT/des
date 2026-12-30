@@ -213,7 +213,7 @@ impl SimBuilder {
 }
 
 impl Deref for SimBuilder {
-    type Target = World;
+    type Target = Arc<World>;
     fn deref(&self) -> &Self::Target {
         &self.world
     }
@@ -241,16 +241,7 @@ impl NodeBuilder {
         );
 
         let node = Node::new_in(path.clone(), &builder.world);
-
-        if let Some(parent) = path.nonzero_parent() {
-            assert!(
-                builder.get(parent.as_ref()).is_some(),
-                "cannot create node '{path}', since parent node '{parent}' is required, but does not exist"
-            );
-        }
-
         node.set_unwind_behaviour(builder.world.default_unwind_behavior());
-
         node.world().add(node.clone());
 
         NodeBuilder { node }

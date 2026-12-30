@@ -423,7 +423,7 @@ impl Sim {
 }
 
 impl Deref for Sim {
-    type Target = World;
+    type Target = Arc<World>;
     fn deref(&self) -> &Self::Target {
         &self.world
     }

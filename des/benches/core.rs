@@ -22,6 +22,7 @@ use des::net::medium::{FixedDelay, InstantTransmission};
 use des::net::message::{Endpoint, Message};
 use des::net::{Channel, Receiver, Tx};
 use des::node::Node;
+use des::world::World;
 use des::{Sim, SimBuilder, object};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
@@ -219,8 +220,7 @@ impl Probe for P1 {
     }
 }
 
-fn node_with(n: usize) -> Arc<Node> {
-    let world = Arc::default();
+fn node_with(world: &Arc<World>, n: usize) -> Arc<Node> {
     let node = Node::unnamed(&world);
     for i in 0..n {
         if i % 2 == 0 {
@@ -238,10 +238,14 @@ fn bench_core(c: &mut Criterion) {
         g.throughput(Throughput::Elements(n as u64));
         // build a node of n objects (add is O(1) amortized? check the slope)
         g.bench_with_input(BenchmarkId::new("add_n", n), &n, |b, &n| {
-            b.iter_batched(|| (), |_| black_box(node_with(n)), BatchSize::SmallInput)
+            b.iter_batched(
+                || (),
+                |_| black_box(node_with(&Arc::default(), n)),
+                BatchSize::SmallInput,
+            )
         });
         // views: all objects exposing dyn Probe (n/2 + n/2)
-        let node = node_with(n);
+        let node = node_with(&Arc::default(), n);
         let first = node.get_first_by::<dyn Probe>(|_| true).unwrap(); // ASSUMED: iterator or Vec
         g.bench_with_input(BenchmarkId::new("get_all_dyn", n), &n, |b, _| {
             b.iter(|| black_box(node.get_all::<dyn Probe>().len()))
@@ -257,10 +261,13 @@ fn bench_core(c: &mut Criterion) {
         // merge of two nodes of n objects each (the global MERGE lock is part of the cost)
         g.bench_with_input(BenchmarkId::new("merge_n+n", n), &n, |b, &n| {
             b.iter_batched(
-                || (node_with(n), node_with(n)),
-                |(a, bnode)| {
+                || {
+                    let sim = Sim::new();
+                    (node_with(&sim, n), node_with(&*sim, n), sim)
+                },
+                |(a, bnode, sim)| {
                     a.merge(&bnode);
-                    black_box(a)
+                    black_box((a, sim))
                 },
                 BatchSize::SmallInput,
             )
@@ -415,7 +422,7 @@ fn bench_all(c: &mut Criterion) {
 
 criterion_group! {
     name = benches;
-    config = Criterion::default().warm_up_time(Duration::from_millis(500)).measurement_time(Duration::from_secs(3));
+    config = Criterion::default().warm_up_time(Duration::from_millis(500)).measurement_time(Duration::from_secs(7));
     targets = bench_all
 }
 criterion_main!(benches);

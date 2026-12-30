@@ -41,18 +41,15 @@ use std::{
     collections::VecDeque,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
-    pin::Pin,
     sync::{
         Arc, Mutex, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    task::{Context, Poll, Wake, Waker},
 };
 
 use des_sync_utils::SwapLock;
-use pin_project_lite::pin_project;
 use tokio::{
-    runtime::{Builder, Handle, RngSeed, Runtime, RuntimeMetrics},
+    runtime::{Builder, Handle, Runtime, RuntimeMetrics},
     task::{JoinHandle, yield_now},
 };
 
@@ -94,17 +91,41 @@ pub enum Initiator {
 
 unsafe impl Send for TimeDriver {}
 
+/// What one `drain` call did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Drain {
+    /// Nothing could run; no `block_on` was entered.
+    Idle,
+    /// Ran `rounds` rounds and nothing is runnable any more (exact for the tasks that are visible).
+    Settled(u32),
+    /// Ran `rounds` rounds; ambient tasks may still hold work we cannot see (stable build).
+    Fixed(u32),
+    /// Hit `MAX_ROUNDS` with work still runnable: the caller must re-arm the node.
+    Leftover(u32),
+}
+
+/// The number of default rounds
+pub const FIXED_ROUNDS: u32 = 3;
+/// Livelock guard. A task that needs more than this is reported as `Leftover`.
+pub const MAX_ROUNDS: u32 = 256;
+
+/// The queue is exact: ambient `tokio::spawn` tasks included.
+pub const TOKIO_UNSTABLE: bool = cfg!(tokio_unstable);
+/// Tracked spawns are wrapped. Pointless when the queue is exact.
+pub const TRACK_TASKS: bool = cfg!(not(tokio_unstable));
+
+#[cfg(tokio_unstable)]
+fn queued(m: &RuntimeMetrics) -> usize {
+    m.global_queue_depth() + m.worker_local_queue_depth(0)
+}
+#[cfg(not(tokio_unstable))]
+fn queued(m: &RuntimeMetrics) -> usize {
+    m.global_queue_depth()
+}
+
 impl Exec {
     pub(super) fn is_live(&self) -> bool {
         self.handle.get().is_some() && !self.closed.load(Ordering::Acquire)
-    }
-
-    fn has_work(&self) -> bool {
-        self.flags.dirty.load(Ordering::Acquire)                                           // a tracked task is runnable
-            || self.metrics.get().is_some_and(|m| m.global_queue_depth() > 0 || m.num_alive_tasks() > self.flags.tracked.load(Ordering::Acquire) )
-
-        // anything spawned/woken from outside a drain (also ambient)
-        // untracked tasks exist: cannot tell, drain as before
     }
 
     fn handle(&self) -> Result<Handle, RuntimeClosed> {
@@ -123,23 +144,19 @@ impl Exec {
 
         if g.is_none() {
             // `event_interval(MAX)`: a drain runs every ready task before it looks at its own future again.
+            // `rng_seed`: if tokio unstable, set the rng seed
 
-            let rt = if cfg!(test) {
-                Builder::new_current_thread()
-                    .event_interval(u32::MAX)
-                    .rng_seed(RngSeed::from_bytes(&[1, 2, 3])) // Fixed seed so no RNG is needed, TODO: reconsider
-                    .build()
-                    .expect("a current-thread runtime always builds")
-            } else {
-                Builder::new_current_thread()
-                    .event_interval(u32::MAX)
-                    .rng_seed(RngSeed::from_bytes(
-                        &crate::world::random::<u64>().to_le_bytes(), // TODO: make sure the nodes wolrd is used
-                    ))
-                    .build()
-                    .expect("a current-thread runtime always builds")
-            };
+            let mut builder = Builder::new_current_thread();
+            builder.event_interval(u32::MAX);
 
+            #[cfg(tokio_unstable)]
+            builder.rng_seed(tokio::runtime::RngSeed::from_bytes(
+                &crate::world::random::<u64>().to_le_bytes(), // TODO: make sure the nodes wolrd is used
+            ));
+
+            let rt = builder
+                .build()
+                .expect("a current-thread runtime always builds");
             let _ = self.metrics.set(rt.handle().metrics());
             let _ = self.handle.set(rt.handle().clone());
             *g = Some(rt);
@@ -148,25 +165,81 @@ impl Exec {
         Ok(self.handle.get().expect("set above").clone())
     }
 
+    fn has_untracked(&self, m: &RuntimeMetrics) -> bool {
+        TRACK_TASKS && m.num_alive_tasks() > self.flags.tracked.load(Ordering::Acquire)
+    }
+
+    fn is_exact(&self, m: &RuntimeMetrics) -> bool {
+        TOKIO_UNSTABLE || (TRACK_TASKS && !self.has_untracked(m))
+    }
+
+    /// Whether a drain can be skipped entierly
+    fn needs_drain(&self, m: &RuntimeMetrics) -> bool {
+        if TOKIO_UNSTABLE {
+            queued(m) > 0
+        } else if TRACK_TASKS {
+            self.flags.dirty.load(Ordering::Acquire) || queued(m) > 0 || self.has_untracked(m)
+        } else {
+            true // ambient tasks are invisible: always give them their rounds
+        }
+    }
+
+    /// Whether another round of draining is required.
+    fn has_more_work(&self, m: &RuntimeMetrics) -> bool {
+        if TOKIO_UNSTABLE {
+            queued(m) > 0
+        } else if TRACK_TASKS {
+            self.flags.dirty.load(Ordering::Acquire) || queued(m) > 0
+        } else {
+            false
+        }
+    }
+
+    fn min_rounds(&self, m: &RuntimeMetrics) -> u32 {
+        if self.is_exact(m) { 1 } else { FIXED_ROUNDS }
+    }
+
     /// Run every ready task (see `DRAIN_ROUNDS`). The main future is only ever a lone yield:
     /// anything that could wait would park the thread and hang the simulation.
-    fn drain_once(&self) {
-        if !self.has_work() {
-            return;
+    fn drain(&self) -> Drain {
+        if self.closed.load(Ordering::Acquire) {
+            return Drain::Idle;
         }
-        self.block_ons.fetch_add(1, Ordering::Relaxed);
-        let g = self.rt.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(rt) = g.as_ref() {
-            rt.block_on(async {
-                for _ in 0..DRAIN_ROUNDS {
-                    self.flags.dirty.store(false, Ordering::Release);
-                    yield_now().await;
+        let Some(m) = self.metrics.get() else {
+            return Drain::Idle; // no runtime yet: nothing was ever spawned
+        };
+        if !self.needs_drain(m) {
+            return Drain::Idle; // no lock, no block_on
+        }
 
-                    if !self.has_work() {
-                        break;
-                    }
+        let guard = self.rt.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(rt) = guard.as_ref() else {
+            return Drain::Idle;
+        };
+        self.block_ons.fetch_add(1, Ordering::Relaxed);
+
+        let (rounds, tasks_left) = rt.block_on(async {
+            let mut r = 0;
+            loop {
+                self.flags.dirty.store(false, Ordering::Release); // before the tick: a wake during it sets it again
+                yield_now().await; // one tick: every ready task runs once
+                r += 1;
+                let more = self.has_more_work(m);
+                if r >= MAX_ROUNDS {
+                    return (r, more);
                 }
-            });
+                if r >= self.min_rounds(m) && !more {
+                    return (r, false);
+                }
+            }
+        });
+
+        if tasks_left {
+            Drain::Leftover(rounds)
+        } else if self.is_exact(m) {
+            Drain::Settled(rounds)
+        } else {
+            Drain::Fixed(rounds)
         }
     }
 
@@ -223,11 +296,6 @@ impl From<RuntimeClosed> for SpawnError {
     }
 }
 
-/// How many times one drain lets every ready task run once more. A task that yields
-/// (explicitly, or by exhausting tokio's cooperative budget) advances one step per
-/// round; a task that needs more rounds than this is picked up by the next drain.
-pub(super) const DRAIN_ROUNDS: usize = 8;
-
 /// Per-thread dispatch state: simulations are single-threaded, and a thread is "inside"
 /// at most one runtime at a time.
 #[derive(Default)]
@@ -276,19 +344,24 @@ struct Flags {
     tracked: AtomicUsize,
 }
 
-/// Decrements `Flags::tracked` when the task's future is dropped (finished, aborted or shut down).
+#[cfg(not(tokio_unstable))]
 struct Count(Arc<Flags>);
+
+#[cfg(not(tokio_unstable))]
 impl Drop for Count {
     fn drop(&mut self) {
         self.0.tracked.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
+#[cfg(not(tokio_unstable))]
 struct Wrap {
     flags: Arc<Flags>,
-    inner: Waker,
+    inner: std::task::Waker,
 }
-impl Wake for Wrap {
+
+#[cfg(not(tokio_unstable))]
+impl std::task::Wake for Wrap {
     fn wake(self: Arc<Self>) {
         self.wake_by_ref();
     }
@@ -298,22 +371,28 @@ impl Wake for Wrap {
     }
 }
 
-pin_project! {
+#[cfg(not(tokio_unstable))]
+pin_project_lite::pin_project! {
     struct Tracked<F> {
         #[pin] fut: F,
         flags: Arc<Flags>,
-        cache: Option<(Waker, Waker)>, // (tokio's waker, our wrapper around it)
+        cache: Option<(std::task::Waker, std::task::Waker)>, // (tokio's waker, our wrapper around it)
         _count: Count,
     }
 }
+
+#[cfg(not(tokio_unstable))]
 impl<F: Future> Future for Tracked<F> {
     type Output = F::Output;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<F::Output> {
         let me = self.project();
         let wrapped = match me.cache {
             Some((inner, w)) if inner.will_wake(cx.waker()) => w.clone(),
             _ => {
-                let w = Waker::from(Arc::new(Wrap {
+                let w = std::task::Waker::from(Arc::new(Wrap {
                     flags: me.flags.clone(),
                     inner: cx.waker().clone(),
                 }));
@@ -321,7 +400,7 @@ impl<F: Future> Future for Tracked<F> {
                 w
             }
         };
-        me.fut.poll(&mut Context::from_waker(&wrapped))
+        me.fut.poll(&mut std::task::Context::from_waker(&wrapped))
     }
 }
 
@@ -352,15 +431,24 @@ impl Node {
         F::Output: Send + 'static,
     {
         let handle = self.root().exec.handle()?;
-        self.exec.flags.tracked.fetch_add(1, Ordering::AcqRel);
-        self.exec.flags.dirty.store(true, Ordering::Release);
-        let t = Tracked {
-            fut,
-            flags: self.exec.flags.clone(),
-            cache: None,
-            _count: Count(self.exec.flags.clone()),
-        };
-        Ok(handle.spawn(t))
+
+        #[cfg(not(tokio_unstable))]
+        {
+            self.exec.flags.tracked.fetch_add(1, Ordering::AcqRel);
+            self.exec.flags.dirty.store(true, Ordering::Release);
+            let t = Tracked {
+                fut,
+                flags: self.exec.flags.clone(),
+                cache: None,
+                _count: Count(self.exec.flags.clone()),
+            };
+            Ok(handle.spawn(t))
+        }
+
+        #[cfg(tokio_unstable)]
+        {
+            Ok(handle.spawn(fut))
+        }
     }
 
     /// TODO: doc
@@ -436,7 +524,7 @@ impl Node {
         let _in = DrainGuard::enter();
         let mut work: VecDeque<_> = VecDeque::from([root]);
         while let Some(n) = work.pop_front() {
-            n.exec.drain_once();
+            n.exec.drain();
             for d in CTX.with(|c| c.deferred.take()) {
                 if !work.iter().any(|w| Arc::ptr_eq(w, &d)) {
                     work.push_back(d);

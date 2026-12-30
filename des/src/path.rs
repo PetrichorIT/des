@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize, de::Visitor};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ObjectPath {
     data: Arc<str>,
-    is_gate: bool,
 }
+
+const SEP: char = '.';
 
 impl ObjectPath {
     /// Indicates whether the path points to the simulation root.
@@ -19,16 +20,10 @@ impl ObjectPath {
         self.data.is_empty()
     }
 
-    /// Indicates whether the path points to a module.
-    #[must_use]
-    pub fn is_module(&self) -> bool {
-        !self.is_gate
-    }
-
     /// Returns the last path component, the name of the current module.
     #[must_use]
     pub fn name(&self) -> &str {
-        let last = self.data.rfind('.').map_or(0, |i| i + 1);
+        let last = self.data.rfind(SEP).map_or(0, |i| i + 1);
         &self.data[last..]
     }
 
@@ -51,7 +46,7 @@ impl ObjectPath {
     /// Returns the entrie path as a &str.
     #[must_use]
     pub fn as_parent_str(&self) -> &str {
-        let last = self.data.rfind('.').unwrap_or(0);
+        let last = self.data.rfind(SEP).unwrap_or(0);
         &self.data[..last]
     }
 
@@ -62,10 +57,7 @@ impl ObjectPath {
         if path.is_empty() {
             None
         } else {
-            Some(ObjectPath {
-                data: path.into(),
-                is_gate: false,
-            })
+            Some(ObjectPath { data: path.into() })
         }
     }
 
@@ -82,33 +74,19 @@ impl ObjectPath {
     ///
     /// This function panics if the current path points to a gate.
     #[must_use]
-    pub fn appended(&self, module: impl AsRef<str>) -> Self {
-        assert!(
-            !self.is_gate,
-            "cannot append to a path that points to a gate"
-        );
+    pub fn appended(&self, s: impl AsRef<str>) -> Self {
+        let suffix = s.as_ref();
+        assert!(!suffix.contains(SEP), "name cannot contain separator");
 
         let mut data = self.data.to_string();
-        let suffix = module.as_ref();
         if !suffix.is_empty() {
             if !data.is_empty() {
-                data.push('.');
+                data.push(SEP);
             }
             data.push_str(suffix);
         }
 
-        Self {
-            data: data.into(),
-            is_gate: false,
-        }
-    }
-
-    /// Retruns a new object path pointing to the gate on the current module.
-    #[must_use]
-    pub fn appended_gate(&self, gate: impl AsRef<str>) -> Self {
-        let mut appended = self.appended(gate);
-        appended.is_gate = true;
-        appended
+        Self { data: data.into() }
     }
 }
 
@@ -126,14 +104,7 @@ impl AsRef<str> for ObjectPath {
 
 impl From<&str> for ObjectPath {
     fn from(s: &str) -> Self {
-        let mut this = Self {
-            data: s.into(),
-            is_gate: false,
-        };
-        if this.name().contains('#') {
-            this.is_gate = true;
-        }
-        this
+        Self { data: s.into() }
     }
 }
 
@@ -180,7 +151,6 @@ impl Default for ObjectPath {
     fn default() -> Self {
         Self {
             data: String::new().into(),
-            is_gate: false,
         }
     }
 }
@@ -203,7 +173,7 @@ impl<'de> Deserialize<'de> for ObjectPath {
         impl Visitor<'_> for Vis {
             type Value = ObjectPath;
             fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                write!(formatter, "string")
+                write!(formatter, "String")
             }
             fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
             where
@@ -231,7 +201,6 @@ mod tests {
             path,
             ObjectPath {
                 data: "top.mid".to_string().into(),
-                is_gate: false,
             }
         );
 
@@ -246,7 +215,6 @@ mod tests {
             path,
             ObjectPath {
                 data: "top.mid.low".to_string().into(),
-                is_gate: false,
             }
         );
 
@@ -257,7 +225,6 @@ mod tests {
             path,
             ObjectPath {
                 data: "top".to_string().into(),
-                is_gate: false,
             }
         );
 
@@ -269,7 +236,6 @@ mod tests {
             path,
             ObjectPath {
                 data: String::new().into(),
-                is_gate: false,
             }
         );
     }
@@ -282,7 +248,6 @@ mod tests {
             parent,
             Some(ObjectPath {
                 data: "top".to_string().into(),
-                is_gate: false,
             })
         );
 
@@ -296,7 +261,6 @@ mod tests {
             parent,
             Some(ObjectPath {
                 data: "top.mid".to_string().into(),
-                is_gate: false,
             })
         );
 
@@ -311,7 +275,6 @@ mod tests {
             ObjectPath::from("top.mid"),
             ObjectPath {
                 data: "top.mid".to_string().into(),
-                is_gate: false,
             }
         );
 
@@ -319,7 +282,6 @@ mod tests {
             ObjectPath::from("top.mid.low"),
             ObjectPath {
                 data: "top.mid.low".to_string().into(),
-                is_gate: false,
             }
         );
 
@@ -327,7 +289,6 @@ mod tests {
             ObjectPath::from("top"),
             ObjectPath {
                 data: "top".to_string().into(),
-                is_gate: false,
             }
         );
 
@@ -335,7 +296,6 @@ mod tests {
             ObjectPath::from(""),
             ObjectPath {
                 data: String::new().into(),
-                is_gate: false,
             }
         );
 
@@ -344,15 +304,12 @@ mod tests {
             ObjectPath::from("top.a😀b.low"),
             ObjectPath {
                 data: "top.a😀b.low".to_string().into(),
-                is_gate: false,
             }
         );
 
         assert!(ObjectPath::default().is_root());
-        assert!(ObjectPath::from(String::new()).is_module());
         assert_eq!(ObjectPath::from(&String::new()).as_logger_scope(), "@root");
         assert_eq!(ObjectPath::from("abc").as_logger_scope(), "abc");
-        assert!(!ObjectPath::from("a").appended_gate("gate").is_module());
         assert!(ObjectPath::from("root.a.b.c").as_ref().starts_with("root"));
     }
 }

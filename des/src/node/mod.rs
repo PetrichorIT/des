@@ -533,6 +533,10 @@ impl Node {
             return;
         }
 
+        assert!(
+            Arc::ptr_eq(&win.world(), &lose.world()),
+            "cannot merge, nodes belong to different worlds"
+        );
         assert_ne!(win.id, lose.id, "same node id, nodes from different world");
 
         // Decide before touching anything. State only changes inside merge,

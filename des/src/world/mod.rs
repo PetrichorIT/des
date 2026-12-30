@@ -101,6 +101,8 @@ impl Drop for WorldEnterGuard {
     }
 }
 
+const PANIC_NO_WORLD: &str = "no world active for this thread";
+
 impl World {
     /// Enters the exclusive section of a world.
     pub fn enter<R>(self: &Arc<Self>, f: impl FnOnce() -> R) -> R {
@@ -121,21 +123,39 @@ impl World {
     #[must_use]
     #[track_caller]
     pub fn current() -> Arc<World> {
-        Self::try_current().expect("no world is active on this thread")
+        Self::try_current().expect(PANIC_NO_WORLD)
     }
 
     /// Tries to retrieve the current world ctx.
     pub fn try_current() -> Option<Arc<World>> {
-        if let Ok(Some(w)) = CURRENT.try_with(|c| c.borrow().clone()) {
-            return Some(w);
-        }
+        Self::try_with_current(Arc::clone)
+    }
 
-        let active = ALL_WORLDS.read().unwrap_or_else(PoisonError::into_inner);
-        let mut live = active.iter().filter_map(|e| e.world.upgrade());
-        match (live.next(), live.next()) {
-            (Some(w), None) => Some(w),
-            _ => None,
-        }
+    /// Access the world.
+    pub fn with_current<R>(f: impl FnOnce(&Arc<World>) -> R) -> R {
+        Self::try_with_current(f).expect(PANIC_NO_WORLD)
+    }
+
+    /// Tries to access the world.
+    pub fn try_with_current<R>(f: impl FnOnce(&Arc<World>) -> R) -> Option<R> {
+        // `try_with` will return an error if the thread is currently shutting down.
+        // This is OK since then we wont return a World either way, not even using fallback.
+        CURRENT
+            .try_with(|c| {
+                let brw = c.borrow();
+                if let Some(world) = brw.as_ref() {
+                    Some(f(world))
+                } else {
+                    let active = ALL_WORLDS.read().unwrap_or_else(PoisonError::into_inner);
+                    let mut live = active.iter().filter_map(|e| e.world.upgrade());
+                    match (live.next(), live.next()) {
+                        (Some(w), None) => Some(f(&w)),
+                        _ => None,
+                    }
+                }
+            })
+            .ok()
+            .flatten()
     }
 
     /// Without fallback.
