@@ -1,10 +1,67 @@
 use std::{
+    any::Any,
     fmt,
+    ops::Deref,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
+
+use serde_norway::Value;
+
+/// A generic sink for YAML value: `(old, new)` for a value source, `(None, payload)` for an event.
+pub type ValueSink = Arc<dyn Fn(Option<&Value>, &Value) + Send + Sync>;
+
+/// Build a [`ValueSink`] (the bound is what lets the closure's lifetimes be inferred).
+pub(super) fn value_sink<F: Fn(Option<&Value>, &Value) + Send + Sync + 'static>(f: F) -> ValueSink {
+    Arc::new(f)
+}
+
+/// A typed sink for a *value* source of type `T`, boxed for [`Traceable::connect_typed`].
+#[allow(clippy::type_complexity)]
+pub(super) fn prop_sink<T: 'static, F: Fn(&T, &T) + Send + Sync + 'static>(
+    f: F,
+) -> Box<dyn Any + Send> {
+    let f: Arc<dyn Fn(&T, &T) + Send + Sync> = Arc::new(f);
+    Box::new(f)
+}
+
+/// A typed sink for an *event* source of payload `A`, boxed for [`Traceable::connect_typed`].
+#[allow(clippy::type_complexity)]
+pub(super) fn event_sink<A: 'static, F: Fn(&A) + Send + Sync + 'static>(
+    f: F,
+) -> Box<dyn Any + Send> {
+    let f: Arc<dyn Fn(&A) + Send + Sync> = Arc::new(f);
+    Box::new(f)
+}
+
+// ====================================================================
+// event sources
+// ====================================================================
+
+pub(super) enum TracingSink<A> {
+    Typed(Arc<dyn Fn(&A) + Send + Sync>),
+    Value(Arc<dyn Fn(&Value) + Send + Sync>),
+}
+
+impl<A> Clone for TracingSink<A> {
+    fn clone(&self) -> Self {
+        match self {
+            TracingSink::Typed(f) => TracingSink::Typed(f.clone()),
+            TracingSink::Value(f) => TracingSink::Value(f.clone()),
+        }
+    }
+}
+
+impl<A> fmt::Debug for TracingSink<A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Typed(_) => f.debug_tuple("EventSink").field(&"Typed").finish(),
+            Self::Value(_) => f.debug_tuple("EventSink").field(&"Value").finish(),
+        }
+    }
+}
 
 /// A list of sinks. Cheap to test for emptiness, so an unobserved source costs
 /// one atomic load.
@@ -63,7 +120,7 @@ impl<S> Listeners<S> {
 
 /// Implemented by a listener list so a [`Connection`] can remove its entry
 /// without keeping the list (or the object owning it) alive.
-pub trait Detach: Send + Sync {
+trait Detach: Send + Sync {
     /// Detaches the sink for this UID.
     fn detach(&self, id: u64);
     /// Indicates whether the sink of this UID is still served.
@@ -82,10 +139,10 @@ impl<S: Clone + Send + 'static> Detach for Listeners<S> {
     }
 }
 
-/// A live connection of a sink to a source. **Dropping it disconnects the sink**;
-/// call [`forget`](Connection::forget) to keep the sink for the source's lifetime.
-/// It holds only a weak reference, so it neither keeps the source alive nor fails
-/// if the source is gone.
+/// A live connection of a sink to a source.
+///
+/// Dropping it disconnects the sink. Call [`forget`](Connection::forget) to keep the
+/// sink for the source's lifetime.
 #[must_use = "dropping a Connection disconnects the sink; call .forget() to keep it connected"]
 pub struct Connection {
     src: Option<Weak<dyn Detach>>,
@@ -147,22 +204,17 @@ impl fmt::Debug for Connection {
 pub struct Connections(pub Vec<Connection>);
 
 impl Connections {
-    /// Len
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Is Empty
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Forgets
+    /// Keep all sinks connected for as long as their sources lives.
     pub fn forget(self) {
         for c in self.0 {
             c.forget();
         }
+    }
+}
+
+impl Deref for Connections {
+    type Target = [Connection];
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }

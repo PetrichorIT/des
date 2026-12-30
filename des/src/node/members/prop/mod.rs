@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_norway::Value;
 
-use crate::node::members::trace::Traced;
+use crate::node::members::trace::TracedProp;
 use crate::node::members::{Member, ValueField};
 
 #[cfg(test)]
@@ -79,19 +79,6 @@ pub(super) fn convert<T: PropType>(value: Box<dyn PropType>) -> Result<Box<T>, B
 // ====================================================================
 // shared helpers
 // ====================================================================
-
-/// The last `::` segment of a type path.
-#[must_use]
-pub fn short_type_name(full: &str) -> &str {
-    full.rsplit("::").next().unwrap_or(full)
-}
-
-/// Matches a full type path, or its last `::` segment. Types with generic
-/// arguments only match by full path.
-#[must_use]
-pub fn matches_type(full: &str, pattern: &str) -> bool {
-    full == pattern || short_type_name(full) == pattern
-}
 
 // ====================================================================
 // Prop<T>
@@ -269,8 +256,8 @@ impl<T: PropType + Clone> Prop<T> {
     }
 
     /// Make the property's changes observable.
-    pub fn traced(self) -> Traced<T> {
-        Traced::new(self)
+    pub fn traced(self) -> TracedProp<T> {
+        TracedProp::new(self)
     }
 }
 

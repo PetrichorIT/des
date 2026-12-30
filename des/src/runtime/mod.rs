@@ -44,12 +44,6 @@ pub(crate) const SYM_CROSSMARK: char = '\u{02df}';
 /// This type acts as both a builder for simulations, as well as the application object
 /// used in the [`Sim`].
 ///
-/// A networking simulation can internally contain an application `A`,
-/// that implements [`SimLifecycle`]. This type can be used attach
-/// custom global behaviour at the simulation launch and shutdown. The
-/// lifetime events will be applied after the simulation has started itself
-/// and before the simulation itself will shut down.
-///
 /// However networking simulations allways use events of type `NetEvents`,
 /// internally. These events do not interact with the inner application `A`.
 ///

@@ -12,9 +12,11 @@ use crate::{
     node::{
         Me,
         members::{
-            Connection, Member, Members, NoValueForm, Prop, PropError, PropType, Source,
-            SourceInfo, SourceKind, convert,
-            trace::{Listeners, Traced, ValueSink},
+            Member, Members, Prop, PropError, PropType, convert,
+            trace::{
+                Connection, Listeners, NoValueForm, Source, SourceInfo, SourceKind, TracedProp,
+                ValueSink,
+            },
             yaml,
         },
     },
@@ -38,7 +40,7 @@ fn value_as<T: PropType>(v: &Value) -> Result<T, PropError> {
 /// Fields only; help, default, and neither; a construct-only field; an extra trait view.
 struct Eth {
     me: Me<Self>,
-    mtu: Traced<u16>,
+    mtu: TracedProp<u16>,
     name: Prop<String>,
     up: Prop<bool>,
     ports: Prop<u8>,
@@ -74,7 +76,7 @@ struct Acc {
     level: Mutex<i64>,
     set_calls: AtomicUsize,
     check_calls: AtomicUsize,
-    note: Traced<String>,
+    note: TracedProp<String>,
 }
 component!(Acc { me } as "Acc"; members {
     "Ro"      => { get: Acc::ro }: "computed",
@@ -483,7 +485,7 @@ mod visit {
     #[test]
     fn closure_argument_points_to_real_field() {
         let e = Eth::new();
-        let want = &e.mtu as *const Traced<u16> as *const ();
+        let want = &e.mtu as *const TracedProp<u16> as *const ();
         let got = e.with_member(0, |m| {
             m.field().unwrap() as *const dyn ValueField as *const ()
         });

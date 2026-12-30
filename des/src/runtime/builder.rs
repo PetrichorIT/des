@@ -240,6 +240,13 @@ impl NodeBuilder {
             "cannot create node '{path}', node already exists"
         );
 
+        if let Some(parent) = path.nonzero_parent() {
+            assert!(
+                builder.get(parent.as_ref()).is_some(),
+                "cannot create node '{path}', since parent node '{parent}' is required, but does not exist"
+            );
+        }
+
         let node = Node::new_in(path.clone(), &builder.world);
         node.set_unwind_behaviour(builder.world.default_unwind_behavior());
         node.world().add(node.clone());

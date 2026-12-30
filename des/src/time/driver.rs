@@ -75,8 +75,6 @@ impl Default for TimeDriver {
 }
 
 impl TimeDriver {
-    /// TODO: Check whether per-node sleepd IDs are strong enough or we
-    /// need to mixin some node-id
     pub(crate) fn next_sleep_id(&self) -> usize {
         self.sleep_id.fetch_add(1, Ordering::SeqCst)
     }

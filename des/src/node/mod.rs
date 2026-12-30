@@ -1,27 +1,26 @@
-//! # Memory structure
+//! Nodes in the simulation world
 //!
-//! Ownership lies with the `Aggregate`:
+//! A node is a collection of objects (trait `Object`) associated to
+//! a shared namespace and tokio runtime in the simulation context.
+//! Attached objects should be used for primary event per-processing
+//! as well as any external communication needs of the node. Tokio task
+//! can be used as an additional node-private processing layer.
 //!
-//! An aggregate contains in the members fields the owning pointers to the data,
-//! using `Arc` to indicate the shared nature of the data ownership. This `Arc`
-//! is of ref count 1. The `Link` can be uses as a self-reference from the `Ptr`
-//! view.
+//! > "Objects are kernel-modules, Tokio-Task are user-level processes"
 //!
-//! A values is stored as an `Obj<T>` to include the back-link in the objects
-//! own signature. It can be referred to by `Ptr<Obj<T>>` for concrete types
-//! and `Ptr<dyn D>` for interfaces. The objects is uniquly identified by an
-//! owner ID (unique in the global scope to ensure compatibility between aggregates).
+//! Objects are owned by the node and can be accessed via the `Ptr` smart
+//! pointer. This pointer allows access to the concrete types, as well as
+//! dyn trait based views. Other objects of the same node can be accessed using
+//! [`Ptr::get_unique`] / [`Ptr::get_all`]. Events are to be scheduled on a
+//! per-object basis with [`Ptr::schedule_activation_at`].
 //!
-//! Additionally the aggregate stores `views`. A `View` is a `dyn Ptr` to an
-//! existing object, identified by the owner ID. The table mapps target views
-//! to possible source canidates.
+//! This module additionally provides:
 //!
-//! ## Merging
-//!
-//! An aggregate can be obsolte and point to a new aggregate. This is nessecary
-//! to preserve existing back-links. All relevant operations should be performed through
-//! newest aggregate `root()` using the `read()` helper.
-//!
+//! - [`members`] an API to access member fields of associated objects.
+//! - [`Me`] as self-initializing self-pointer so that `&self` methods on `T: Object`
+//!   can gain access to `Ptr<T>` and all associated APIs.
+//! - [`ObjUID`] an identifier for associated objects
+//! - [`current`] / [`try_current`] an API to retrieve the currently active node.
 
 use std::{
     any::{Any, TypeId, type_name},

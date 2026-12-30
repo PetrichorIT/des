@@ -1,14 +1,25 @@
-//! Config API
+//! Configuring member properties
 //!
-//! # API architecture
+//! This module contains the config API, an extension to the `Members` API.
+//! The main function of the config API is to set member fields which
+//! provide the [`ValueField`] view using untyped YAML values.
 //!
-//! set(node-select, type-select, prop-name, value) : free-fn
-//! node.set(type-select, prop-name, value)         : `Arc<Node>`
-//! member.set(prop-name, value)                    : `Configurable`
+//! There are four layers to the config API:
+//! - the value layer, where the functions of [`ValueField`] can be used to
+//!   manipulate the field either with typed values or YAML values
+//! - the object-scope layer, where the trait [`Configurable`] can be used
+//!   to manipulate values based their declared name
+//! - the node-scope layer, where functions like [`Node::config_set`] or
+//!   [`Node::config_apply`] can be used to configure multiple objects at once
+//! - the world-scope layer, where functions like [`World::config_set`](crate::world::World)
+//!   can be used to configure multiple nodes at once
 //!
+//! This module also provides [`Defaults`] as configuration store to set simulation
+//! wide defaults for certain properties.
 //!
-//! F: set, get, check, freeze
+//! `World`: [`crate::world::World`]
 
+use std::any::type_name;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -16,12 +27,11 @@ use std::sync::PoisonError;
 use serde_norway::Mapping;
 use serde_norway::Value;
 
+use crate::node::members::Prop;
+use crate::node::members::PropType;
 use crate::node::members::{MemberMeta, MembersExt, PropError, yaml};
 use crate::node::{Node, Ptr};
-use crate::node::{
-    Object,
-    members::{Members, ValueField},
-};
+use crate::node::{Object, members::Members};
 
 mod error;
 pub use self::error::ConfigError;
@@ -29,11 +39,67 @@ pub use self::error::ConfigError;
 #[cfg(test)]
 mod tests;
 
-// #####################################################################
+/// A view of a field that enable usage in the config API.
+pub trait ValueField: Send + Sync {
+    /// Type information regarding the manipulation rules for this field
+    fn field_info(&self) -> FieldInfo;
+    /// Retrieves the fields value YAML encoded.
+    fn field_get_value(&self) -> Value;
+    /// Assigns the field value. Provide any value that can be `PropType::transform` into
+    /// the underlying field type.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the value cannot be assigned.
+    fn field_assign_value(&self, v: Box<dyn PropType>) -> Result<(), PropError>;
+    /// Checks whether a YAML value can be assigned to a field. Used to validate
+    /// the config API.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the value cannot be assigned.
+    fn field_check_value(&self, v: &Value) -> Result<(), PropError>;
+    /// Freezes a field, so that the value can no longer be changed. Usually
+    /// done in sim-start, for no-mutable config variables.
+    fn field_freeze(&self);
+}
 
-//
-// # Node level API
-//
+/// The metadata attached to a value field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldInfo {
+    /// The field's type name.
+    pub type_name: &'static str,
+    /// Whether the field can only be manipulated during the construction phase.
+    pub construct_only: bool,
+    /// Whether the field is frozen.
+    pub frozen: bool,
+    /// Whether the field is read-only.
+    pub read_only: bool,
+}
+
+impl<T: PropType + Clone> ValueField for Prop<T> {
+    fn field_info(&self) -> FieldInfo {
+        FieldInfo {
+            type_name: type_name::<T>(),
+            construct_only: self.is_construct_only(),
+            frozen: self.is_frozen(),
+            read_only: false,
+        }
+    }
+
+    fn field_get_value(&self) -> Value {
+        self.value()
+    }
+    fn field_assign_value(&self, v: Box<dyn PropType>) -> Result<(), PropError> {
+        self.assign(v)
+    }
+    fn field_check_value(&self, v: &Value) -> Result<(), PropError> {
+        self.check(v)
+    }
+    fn field_freeze(&self) {
+        self.freeze();
+    }
+}
 
 impl Node {
     /// Add an object to a node with the overrides applied: checks the declared defaults,
@@ -173,7 +239,7 @@ impl Node {
 // # Object level API
 //
 
-/// Get and set the properties of any object that has a member table.
+/// Get and set the properties of any object implements `Members`.
 ///
 /// This is an extension to the `Members` trait that enables config like
 /// access to the exposed fields. This only works for members that have
@@ -280,9 +346,7 @@ fn text_candidates(text: &str) -> Vec<Value> {
     out
 }
 
-/// Overrides of initial values, by type and member: the equivalent of ns-3's
-/// `Config::SetDefault`, but an explicit value, not a global. A type is named by its
-/// declared name or the last `::` segment of it.
+/// A global config store to override defaults.
 ///
 /// Overrides are applied *after* construction, through the object's own table, so they
 /// go through the same validation as any other `set` (validators, read-only statistics,
@@ -385,7 +449,6 @@ impl Defaults {
     }
 }
 
-// TODO: do we need that
 /// Check that every declared default (`= expr`) equals what the constructor built.
 /// This catches the two copies of a default drifting apart.
 ///
@@ -396,7 +459,7 @@ impl Defaults {
 ///
 /// Fails if the defaults mismatch.
 ///
-pub fn check_defaults<M: Members + ?Sized>(obj: &M) -> Result<(), ConfigError> {
+fn check_defaults<M: Members + ?Sized>(obj: &M) -> Result<(), ConfigError> {
     for i in 0..obj.type_info().members.len() {
         let meta = &obj.type_info().members[i];
         let Some(declared) = meta.default.map(|d| d()) else {
@@ -417,10 +480,6 @@ pub fn check_defaults<M: Members + ?Sized>(obj: &M) -> Result<(), ConfigError> {
     Ok(())
 }
 
-// ====================================================================
-// walking a node
-// ====================================================================
-
 fn id_of(p: &Ptr<dyn Members>) -> String {
     format!("{}#{:?}", p.type_info().name, p.uid())
 }
@@ -436,93 +495,3 @@ fn each_settable(p: &Ptr<dyn Members>, mut f: impl FnMut(&MemberMeta, &dyn Value
         });
     }
 }
-
-/// Like `set_on_type`, from text (YAML first, raw string as a fallback).
-///
-/// # Errors
-///
-/// See config error
-#[deprecated]
-#[allow(clippy::missing_panics_doc)]
-pub fn set_text_on_type(
-    node: &Arc<Node>,
-    ty: &str,
-    prop: &str,
-    text: &str,
-) -> Result<usize, ConfigError> {
-    let ts = node.configurable_targets(ty)?;
-    let mut last = None;
-    for c in text_candidates(text) {
-        match ts.iter().try_for_each(|t| t.check(prop, &c)) {
-            Ok(()) => {
-                for t in &ts {
-                    t.set(prop, &c)?;
-                }
-                return Ok(ts.len());
-            }
-            Err(
-                e @ ConfigError::PropError {
-                    error: PropError::Type { .. },
-                    ..
-                },
-            ) => last = Some(e),
-            Err(e) => return Err(e),
-        }
-    }
-    Err(last.expect("the raw string is always tried"))
-}
-
-// /// Apply a document shaped `{ TypeName: { PropName: value } }`. The whole
-// /// document is validated before anything is set. Returns the number of
-// /// (object, property) assignments.
-// ///
-// /// # Errors
-// ///
-// /// See
-// pub fn apply(node: &Arc<Node>, doc: &Value) -> Result<usize, ConfigError> {
-//     let bad = |why: &str| ConfigError::BadDocument(why.into());
-//     let types = yaml::map_entries(doc)
-//         .ok_or_else(|| bad("expected a mapping of type name to properties"))?;
-//     let mut plan: Vec<(Ptr<dyn Members>, String, &Value)> = Vec::new();
-//     for (ty, props) in types {
-//         let props = yaml::map_entries(props).ok_or_else(|| {
-//             ConfigError::BadDocument(format!(
-//                 "{ty}: expected a mapping of property name to value"
-//             ))
-//         })?;
-//         for (name, value) in props {
-//             for t in node.configurable_targets(&ty)? {
-//                 t.check(&name, value)?;
-//                 plan.push((t, name.clone(), value));
-//             }
-//         }
-//     }
-//     for (t, name, value) in &plan {
-//         t.set(name, value)?;
-//     }
-//     Ok(plan.len())
-// }
-
-// /// `{ "Type#id": { PropName: value } }` for the selected kinds. This is what
-// /// "statistics should be serializable so they can be saved" is for.
-// pub fn snapshot(node: &Arc<Node>) -> Value {
-//     let mut objects = Vec::new();
-//     for p in configurables(node) {
-//         let mut entries: Vec<(String, Value)> = Vec::new();
-//         each_settable(&p, |meta, f| {
-//             let wanted = matches!(
-//                 (which, f.field_kind()),
-//                 (Select::All, _)
-//                     | (Select::Properties, Kind::Property)
-//                     | (Select::Statistics, Kind::Statistic)
-//             );
-//             if wanted {
-//                 entries.push((meta.name.to_string(), f.get_value()));
-//             }
-//         });
-//         if !entries.is_empty() {
-//             objects.push((id_of(&p), yaml::map(entries)));
-//         }
-//     }
-//     yaml::map(objects)
-// }
