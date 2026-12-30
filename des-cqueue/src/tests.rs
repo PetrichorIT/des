@@ -214,7 +214,7 @@ fn alloc_16_byteboxes() {
 #[test]
 fn cqueue_simple_event_order_nonoverlapping() {
     let mut cqueue = CQueue::new(100, Duration::from_secs(1));
-    let events = (0..=100).map(|e| (e, Duration::from_secs(e)));
+    let events = (0..=100).map(|e| (e, 1_000_000_000 * e));
     for (event, time) in events {
         cqueue.add(time, event);
     }
@@ -226,7 +226,7 @@ fn cqueue_simple_event_order_nonoverlapping() {
         println!("Itr: {c}");
         let (event, time) = cqueue.fetch_next();
         assert_eq!(c, event);
-        assert_eq!(time.as_secs(), c);
+        assert_eq!(time.as_secs(), c as u64);
         c += 1;
     }
     assert_eq!(c, 101);
@@ -238,7 +238,7 @@ fn cqueue_simple_event_order_wrap_around() {
     // This test is identicall to 'cqueue_simple_event_order_nonoverlapping'
     // but with other config options for the cqueue.
     let mut cqueue = CQueue::new(20, Duration::from_secs(1));
-    let events = (0..=100).map(|e| (e, Duration::from_secs(e)));
+    let events = (0..=100).map(|e| (e, 1_000_000_000 * e));
     for (event, time) in events {
         cqueue.add(time, event);
     }
@@ -247,7 +247,7 @@ fn cqueue_simple_event_order_wrap_around() {
     while !cqueue.is_empty() {
         let (event, time) = cqueue.fetch_next();
         assert_eq!(c, event);
-        assert_eq!(time.as_secs(), c);
+        assert_eq!(time.as_secs(), c as u64);
         c += 1;
     }
     assert_eq!(c, 101);
@@ -258,7 +258,7 @@ fn cqueue_simple_event_order_wrap_around() {
 fn cqueue_simple_event_out_of_order_nonoverlapping() {
     let mut cqueue = CQueue::new(100, Duration::from_secs(1));
     let mut events = (0..=100)
-        .map(|e| (e, Duration::from_secs(e)))
+        .map(|e| (e, 1_000_000_000 * e))
         .collect::<Vec<_>>();
     let mut rng = SmallRng::seed_from_u64(123);
     events.shuffle(&mut rng);
@@ -273,7 +273,7 @@ fn cqueue_simple_event_out_of_order_nonoverlapping() {
         println!("Itr: {c}");
         let (event, time) = cqueue.fetch_next();
         assert_eq!(c, event);
-        assert_eq!(time.as_secs(), c);
+        assert_eq!(time.as_secs(), c as u64);
         c += 1;
     }
     assert_eq!(c, 101);
@@ -286,7 +286,7 @@ fn cqueue_simple_event_out_of_order_wrap_around() {
     // but with other config options for the cqueue.
     let mut cqueue = CQueue::new(20, Duration::from_secs(1));
     let mut events = (0..=100)
-        .map(|e| (e, Duration::from_secs(e)))
+        .map(|e| (e, 1_000_000_000 * e))
         .collect::<Vec<_>>();
     let mut rng = SmallRng::seed_from_u64(123);
     events.shuffle(&mut rng);
@@ -298,7 +298,7 @@ fn cqueue_simple_event_out_of_order_wrap_around() {
     while !cqueue.is_empty() {
         let (event, time) = cqueue.fetch_next();
         assert_eq!(c, event);
-        assert_eq!(time.as_secs(), c);
+        assert_eq!(time.as_secs(), c as u64);
         c += 1;
     }
     assert_eq!(c, 101);
@@ -309,7 +309,7 @@ fn cqueue_simple_event_out_of_order_wrap_around() {
 fn cqueue_zero_bucket_in_out() {
     let mut cqueue = CQueue::new(10, Duration::new(1, 0));
     for i in 0..10 {
-        cqueue.add(Duration::ZERO, i);
+        cqueue.add(0, i);
     }
     assert_eq!(cqueue.len_zero(), 10);
 
@@ -325,7 +325,7 @@ fn cqueue_zero_bucket_in_out() {
     // STAGE 2 - without forwarding to the current event
 
     for i in 0..10 {
-        cqueue.add(Duration::new(9, 0), i);
+        cqueue.add(Duration::from_secs(9).as_nanos(), i);
     }
     assert_eq!(cqueue.len_zero(), 0);
 
@@ -341,7 +341,7 @@ fn cqueue_zero_bucket_in_out() {
     // STAGE 3: allready forwared
 
     for i in 0..10 {
-        cqueue.add(Duration::new(9, 0), i);
+        cqueue.add(Duration::from_secs(9).as_nanos(), i);
     }
     assert_eq!(cqueue.len_zero(), 10);
 
@@ -358,9 +358,7 @@ fn cqueue_zero_bucket_in_out() {
 #[test]
 fn cqueue_zero_bucket_cancel() {
     let mut cqueue = CQueue::new(10, Duration::new(1, 0));
-    let mut handles = (0..10)
-        .map(|i| cqueue.add(Duration::ZERO, i))
-        .collect::<Vec<_>>();
+    let mut handles = (0..10).map(|i| cqueue.add(0, i)).collect::<Vec<_>>();
     assert_eq!(cqueue.len_zero(), 10);
 
     // remove element 6
@@ -383,7 +381,7 @@ fn cqueue_zero_bucket_cancel() {
     // STAGE 2 - without forwarding to the current event
 
     let mut handles = (0..10)
-        .map(|i| cqueue.add(Duration::new(9, 0), i))
+        .map(|i| cqueue.add(Duration::from_secs(9).as_nanos(), i))
         .collect::<Vec<_>>();
     assert_eq!(cqueue.len_zero(), 0);
 
@@ -404,7 +402,7 @@ fn cqueue_zero_bucket_cancel() {
     // STAGE 3: allready forwared
 
     let mut handles = (0..10)
-        .map(|i| cqueue.add(Duration::new(9, 0), i))
+        .map(|i| cqueue.add(Duration::new(9, 0).as_nanos(), i))
         .collect::<Vec<_>>();
     assert_eq!(cqueue.len_zero(), 10);
 
@@ -435,7 +433,7 @@ fn cqueue_out_of_order_with_overlaps() {
     events.shuffle(&mut rng);
     let _ = events
         .into_iter()
-        .map(|(event, time)| cqueue.add(time, event))
+        .map(|(event, time)| cqueue.add(time.as_nanos(), event))
         .collect::<Vec<_>>();
 
     let mut c = 0;
@@ -466,7 +464,7 @@ fn cqueue_out_of_order_with_cancel() {
     events.shuffle(&mut rng);
     let handles = events
         .into_iter()
-        .map(|(event, time, cancel)| (cqueue.add(time, event), cancel, event))
+        .map(|(event, time, cancel)| (cqueue.add(time.as_nanos(), event), cancel, event))
         .collect::<Vec<_>>();
 
     let canceled = handles
@@ -522,7 +520,7 @@ fn cqueue_out_of_order_boxes_overlapping() {
     let _ = event_boxes
         .into_iter()
         .flat_map(|(t, from, n)| (from..(from + n)).map(move |i| (i, t)))
-        .map(|(e, t)| cqueue.add(t, e))
+        .map(|(e, t)| cqueue.add(t.as_nanos(), e))
         .collect::<Vec<_>>();
 
     let mut c = 0;
@@ -560,7 +558,7 @@ fn cqueue_out_of_order_boxes_with_cancel() {
         .flat_map(|(t, from, n)| (from..(from + n)).map(move |i| (i, t)))
         .map(|(e, t)| {
             (
-                cqueue.add(t, e),
+                cqueue.add(t.as_nanos(), e),
                 e,
                 rng.sample(Uniform::new(1, 10).unwrap()) == 2,
             )
@@ -599,7 +597,7 @@ fn cqueue_out_of_order_boxes_with_cancel() {
 fn cqueue_cancel_validity() {
     let mut cqueue = CQueue::new(32, Duration::new(1, 0));
     let mut handles = (0..10)
-        .map(|i| Some(cqueue.add(Duration::from_secs(i), i)))
+        .map(|i| Some(cqueue.add(Duration::from_secs(i).as_nanos(), i)))
         .collect::<Vec<_>>();
     assert_eq!(cqueue.len(), 10);
 
@@ -641,7 +639,7 @@ fn cqueue_cancel_validity() {
 fn cqueue_cancel_validity_2() {
     let mut cqueue = CQueue::new(10, Duration::new(3, 0));
     let mut handles = (0..10)
-        .map(|i| Some(cqueue.add(Duration::from_secs(i), i)))
+        .map(|i| Some(cqueue.add(Duration::from_secs(i).as_nanos(), i)))
         .collect::<Vec<_>>();
     assert_eq!(cqueue.len(), 10);
 

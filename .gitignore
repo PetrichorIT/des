@@ -1,6 +1,7 @@
 target
 tmp
 /queue
+/scripts
 .idea
 
 .DS_Store

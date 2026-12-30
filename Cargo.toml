@@ -1,5 +1,7 @@
-[profile.release]
+[profile.profiling]
+inherits = "release"
 debug = true
+strip = false
 
 [workspace]
 resolver = "2"

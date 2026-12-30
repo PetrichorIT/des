@@ -41,15 +41,18 @@ use std::{
     collections::VecDeque,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
+    pin::Pin,
     sync::{
         Arc, Mutex, OnceLock, PoisonError, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    task::{Context, Poll, Wake, Waker},
 };
 
 use des_sync_utils::SwapLock;
+use pin_project_lite::pin_project;
 use tokio::{
-    runtime::{Builder, Handle, RngSeed, Runtime},
+    runtime::{Builder, Handle, RngSeed, Runtime, RuntimeMetrics},
     task::{JoinHandle, yield_now},
 };
 
@@ -67,12 +70,15 @@ pub(super) struct Exec {
     /// Set when the runtime is created; read without locking, so tasks can spawn
     /// while a drain holds `rt`.
     pub handle: OnceLock<Handle>,
+    pub metrics: OnceLock<RuntimeMetrics>,
+    flags: Arc<Flags>,
+    block_ons: AtomicUsize,
     /// Held for the duration of a drain (serializes drains) and by shutdown.
     pub rt: Mutex<Option<Runtime>>,
+
     pub closed: AtomicBool,
     pub driver: TimeDriver,
     pub joining: Mutex<Vec<JoinHandle<()>>>,
-
     pub initiator: Mutex<Option<Initiator>>,
 }
 
@@ -91,6 +97,14 @@ unsafe impl Send for TimeDriver {}
 impl Exec {
     pub(super) fn is_live(&self) -> bool {
         self.handle.get().is_some() && !self.closed.load(Ordering::Acquire)
+    }
+
+    fn has_work(&self) -> bool {
+        self.flags.dirty.load(Ordering::Acquire)                                           // a tracked task is runnable
+            || self.metrics.get().is_some_and(|m| m.global_queue_depth() > 0 || m.num_alive_tasks() > self.flags.tracked.load(Ordering::Acquire) )
+
+        // anything spawned/woken from outside a drain (also ambient)
+        // untracked tasks exist: cannot tell, drain as before
     }
 
     fn handle(&self) -> Result<Handle, RuntimeClosed> {
@@ -126,6 +140,7 @@ impl Exec {
                     .expect("a current-thread runtime always builds")
             };
 
+            let _ = self.metrics.set(rt.handle().metrics());
             let _ = self.handle.set(rt.handle().clone());
             *g = Some(rt);
         }
@@ -136,11 +151,20 @@ impl Exec {
     /// Run every ready task (see `DRAIN_ROUNDS`). The main future is only ever a lone yield:
     /// anything that could wait would park the thread and hang the simulation.
     fn drain_once(&self) {
+        if !self.has_work() {
+            return;
+        }
+        self.block_ons.fetch_add(1, Ordering::Relaxed);
         let g = self.rt.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(rt) = g.as_ref() {
             rt.block_on(async {
                 for _ in 0..DRAIN_ROUNDS {
+                    self.flags.dirty.store(false, Ordering::Release);
                     yield_now().await;
+
+                    if !self.has_work() {
+                        break;
+                    }
                 }
             });
         }
@@ -243,6 +267,64 @@ impl Drop for DrainGuard {
     }
 }
 
+/// Shared by the node's `Exec` and every task it spawned through `Exec::spawn`.
+#[derive(Debug, Default)]
+struct Flags {
+    /// A tracked task is runnable (spawned, or woken, and not yet run).
+    dirty: AtomicBool,
+    /// Live tasks spawned through `Exec::spawn`.
+    tracked: AtomicUsize,
+}
+
+/// Decrements `Flags::tracked` when the task's future is dropped (finished, aborted or shut down).
+struct Count(Arc<Flags>);
+impl Drop for Count {
+    fn drop(&mut self) {
+        self.0.tracked.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct Wrap {
+    flags: Arc<Flags>,
+    inner: Waker,
+}
+impl Wake for Wrap {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref()
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.flags.dirty.store(true, Ordering::Release);
+        self.inner.wake_by_ref();
+    }
+}
+
+pin_project! {
+    struct Tracked<F> {
+        #[pin] fut: F,
+        flags: Arc<Flags>,
+        cache: Option<(Waker, Waker)>, // (tokio's waker, our wrapper around it)
+        _count: Count,
+    }
+}
+impl<F: Future> Future for Tracked<F> {
+    type Output = F::Output;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let me = self.project();
+        let wrapped = match me.cache {
+            Some((inner, w)) if inner.will_wake(cx.waker()) => w.clone(),
+            _ => {
+                let w = Waker::from(Arc::new(Wrap {
+                    flags: me.flags.clone(),
+                    inner: cx.waker().clone(),
+                }));
+                *me.cache = Some((cx.waker().clone(), w.clone()));
+                w
+            }
+        };
+        me.fut.poll(&mut Context::from_waker(&wrapped))
+    }
+}
+
 impl Node {
     /// Returns the initiating event, if the node is active.
     pub fn initator(&self) -> Option<Initiator> {
@@ -269,7 +351,16 @@ impl Node {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        Ok(self.root().exec.handle()?.spawn(fut))
+        let handle = self.root().exec.handle()?;
+        self.exec.flags.tracked.fetch_add(1, Ordering::AcqRel);
+        self.exec.flags.dirty.store(true, Ordering::Release);
+        let t = Tracked {
+            fut,
+            flags: self.exec.flags.clone(),
+            cache: None,
+            _count: Count(self.exec.flags.clone()),
+        };
+        Ok(handle.spawn(t))
     }
 
     /// TODO: doc
@@ -331,6 +422,7 @@ impl Node {
         if !root.exec.is_live() {
             return;
         }
+
         let defer = CTX.with(|c| c.depth.get() > 0 || c.in_drain.get());
         if defer {
             CTX.with(|c| {

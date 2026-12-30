@@ -39,39 +39,44 @@ pub struct CQueue<E> {
     pub(crate) alloc: Box<CQueueAllocInner, Global>,
 
     // Parameters
-    pub(crate) n: usize,
-    pub(crate) t: Duration,
-    pub(crate) t_nanos: u128,
+    pub(crate) num_buckets: usize,
+    pub(crate) size_buckets: Time,
 
     // Buckets
-    pub(crate) zero_event_bucket: VecDeque<(E, Duration, usize)>,
+    pub(crate) zero_event_bucket: VecDeque<(E, Time, usize)>,
     pub(crate) buckets: Vec<DualLinkedList<E>>,
 
     pub(crate) head: usize,
 
-    pub(crate) t_current: Duration,
-    pub(crate) t0: Duration,
-    pub(crate) t1: Duration,
-    pub(crate) t_all: u128,
+    pub(crate) t_current: Time,
+    pub(crate) t0: Time,
+    pub(crate) t1: Time,
+    pub(crate) t_all: Time,
 
     // Misc
     pub(crate) event_id: usize,
     pub(crate) len: usize,
 }
 
+type Time = u128;
+
 /// A handle that identifies a event.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct EventHandle<E> {
     _phantom: PhantomData<E>,
     id: usize,
-    time: Duration,
+    time: u128,
 }
 
 impl<E> CQueue<E> {
     /// Returns a String describing the datatype and its parameters.
     #[must_use]
     pub fn descriptor(&self) -> String {
-        format!("CTimeVDeque({}, {:?})", self.n, self.t)
+        format!(
+            "CTimeVDeque({}, {:?})",
+            self.num_buckets,
+            Duration::from_nanos_u128(self.size_buckets)
+        )
     }
 
     /// Returns the number of elements in the queue.
@@ -104,31 +109,30 @@ impl<E> CQueue<E> {
     /// This acts as a lower bound to the insertion of new events.
     #[must_use]
     pub fn time(&self) -> Duration {
-        self.t_current
+        Duration::from_nanos_u128(self.t_current)
     }
 
     /// Creates a new parameteriszed `CQueue`.
     #[must_use]
-    pub fn new(n: usize, t: Duration) -> Self {
+    pub fn new(num_buckets: usize, size_buckets: Duration) -> Self {
         // essentialy t*n
-        let t_all = t.as_nanos() * n as u128;
+        let t_all = size_buckets.as_nanos() * num_buckets as u128;
 
         let mut alloc = Box::new(CQueueAllocInner::new());
 
         Self {
-            n,
-            t_nanos: t.as_nanos(),
-            t,
+            num_buckets,
+            size_buckets: size_buckets.as_nanos(),
 
             zero_event_bucket: VecDeque::with_capacity(64),
             buckets: std::iter::repeat_with(|| DualLinkedList::new(alloc.handle()))
-                .take(n)
+                .take(num_buckets)
                 .collect(),
             head: 0,
-            t_current: Duration::ZERO,
+            t_current: 0,
 
-            t0: Duration::ZERO,
-            t1: t,
+            t0: 0,
+            t1: size_buckets.as_nanos(),
 
             t_all,
 
@@ -148,7 +152,7 @@ impl<E> CQueue<E> {
     /// This funtion panics if the timestamp violates the lower
     /// bound, defined by the timestamp of the last emitted event.
     ///
-    pub fn add(&mut self, time: Duration, event: E) -> EventHandle<E> {
+    pub fn add(&mut self, time: u128, event: E) -> EventHandle<E> {
         assert!(
             time >= self.t_current,
             "cannot add past event to calender queue",
@@ -168,11 +172,11 @@ impl<E> CQueue<E> {
         } else {
             // delta time ?
 
-            let time_mod = time.as_nanos().rem(self.t_all);
+            let time_mod = time.rem(self.t_all);
 
-            let index = time_mod / self.t_nanos;
+            let index = time_mod / self.size_buckets;
             let index: usize = index as usize;
-            let index = index % self.n;
+            let index = index % self.num_buckets;
 
             // find insert pos
 
@@ -197,11 +201,11 @@ impl<E> CQueue<E> {
                     self.len -= 1;
                 }
             } else {
-                let time_mod = handle.time.as_nanos().rem(self.t_all);
+                let time_mod = handle.time.rem(self.t_all);
 
-                let index = time_mod / self.t_nanos;
+                let index = time_mod / self.size_buckets;
                 let index: usize = index as usize;
-                let index = index % self.n;
+                let index = index % self.num_buckets;
 
                 if self.buckets[index].cancel(&handle) {
                     self.len -= 1;
@@ -223,7 +227,7 @@ impl<E> CQueue<E> {
 
         if let Some((event, time, _)) = self.zero_event_bucket.pop_front() {
             self.len -= 1;
-            return (event, time);
+            return (event, Duration::from_nanos_u128(time));
         }
 
         // let mut num_skipped = 0;
@@ -250,17 +254,17 @@ impl<E> CQueue<E> {
 
             // Move until full bucket is found.
             while self.buckets[self.head].is_empty() {
-                self.head = (self.head + 1) % self.n;
-                self.t0 += self.t;
-                self.t1 += self.t;
+                self.head = (self.head + 1) % self.num_buckets;
+                self.t0 += self.size_buckets;
+                self.t1 += self.size_buckets;
             }
 
             // Bucket with > 0 elements found
             let min = self.buckets[self.head].front_time();
             if min > self.t1 {
-                self.head = (self.head + 1) % self.n;
-                self.t0 += self.t;
-                self.t1 += self.t;
+                self.head = (self.head + 1) % self.num_buckets;
+                self.t0 += self.size_buckets;
+                self.t1 += self.size_buckets;
                 // num_skipped += 1;
                 continue;
             }
@@ -293,8 +297,8 @@ impl<E> Drop for CQueue<E> {
 impl<E: Debug> Debug for CQueue<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CQueue")
-            .field("n", &self.n)
-            .field("t", &self.t)
+            .field("n", &self.num_buckets)
+            .field("t", &self.size_buckets)
             .finish_non_exhaustive()
     }
 }

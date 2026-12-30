@@ -80,6 +80,10 @@ const fn try_nanos(dur: Duration) -> Option<u64> {
 }
 
 impl SimTime {
+    pub(crate) fn nanos(&self) -> u64 {
+        self.0
+    }
+
     /// Returns an instant corresponding to "now" in the simulation context.
     ///
     /// # Examples

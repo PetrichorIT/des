@@ -1,3 +1,5 @@
+use crate::Time;
+
 use super::{EventHandle, alloc::CQueueAlloc};
 use std::{fmt::Debug, time::Duration};
 
@@ -11,7 +13,7 @@ pub(crate) struct DualLinkedList<E> {
 #[derive(Debug, Clone)]
 pub(crate) struct EventNode<E> {
     pub(super) value: Option<E>,
-    pub(super) time: Duration,
+    pub(super) time: Time,
 
     pub(super) id: usize,
 
@@ -21,8 +23,8 @@ pub(crate) struct EventNode<E> {
 
 impl<T> DualLinkedList<T> {
     pub(super) fn new(alloc: CQueueAlloc) -> Self {
-        let mut head = EventNode::empty(Duration::ZERO, alloc);
-        let mut tail = EventNode::empty(Duration::MAX, alloc);
+        let mut head = EventNode::empty(0, alloc);
+        let mut tail = EventNode::empty(Time::MAX, alloc);
 
         let head_ptr: *mut EventNode<T> = &raw mut *head;
         let tail_ptr: *mut EventNode<T> = &raw mut *tail;
@@ -66,13 +68,13 @@ impl<T> DualLinkedList<T> {
         false
     }
 
-    pub(super) fn front_time(&self) -> Duration {
+    pub(super) fn front_time(&self) -> Time {
         // SAFTEY:
         // Value is guranteed to be valid since head->next is allways valid
         let ptr = self.head.next;
         let front = unsafe { &mut *ptr };
         if front.next.is_null() {
-            Duration::MAX
+            Time::MAX
         } else {
             // SAFTEY:
             // front is valid, and neither head nor tail so itt must contain a value
@@ -82,7 +84,7 @@ impl<T> DualLinkedList<T> {
 
     /// Inserts a new element into the queue, returing a Handle to
     /// cancel the event at will
-    pub(super) fn add(&mut self, event: T, time: Duration, event_id: usize) {
+    pub(super) fn add(&mut self, event: T, time: Time, event_id: usize) {
         let mut node = EventNode::new(event, time, event_id, self.alloc);
         self.len += 1;
         let node_ptr: *mut EventNode<T> = &raw mut *node;
@@ -177,7 +179,7 @@ impl<T> Drop for DualLinkedList<T> {
 // IMPL: Node
 
 impl<T> EventNode<T> {
-    pub(super) fn empty(time: Duration, alloc: CQueueAlloc) -> Box<EventNode<T>, CQueueAlloc> {
+    pub(super) fn empty(time: Time, alloc: CQueueAlloc) -> Box<EventNode<T>, CQueueAlloc> {
         Box::new_in(
             Self {
                 value: None,
@@ -192,7 +194,7 @@ impl<T> EventNode<T> {
 
     pub(super) fn new(
         value: T,
-        time: Duration,
+        time: Time,
         id: usize,
         alloc: CQueueAlloc,
     ) -> Box<EventNode<T>, CQueueAlloc> {
@@ -213,6 +215,9 @@ impl<T> EventNode<T> {
         // SAFTEY:
         // This function may only be applied to nodes that are
         // neither head nor tail. Such notes allways contain a value
-        (unsafe { this.value.take().unwrap_unchecked() }, this.time)
+        (
+            unsafe { this.value.take().unwrap_unchecked() },
+            Duration::from_nanos_u128(this.time),
+        )
     }
 }
