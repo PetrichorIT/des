@@ -2,7 +2,7 @@ use crate::{
     Error, ErrorKind, Failure,
     net::{self, Receiver},
     node::{self, Node, Ptr},
-    runtime::{bench::Profiler, event::FutureEventSet, limit::RuntimeLimit, result::RuntimeResult},
+    runtime::{bench::Profiler, limit::RuntimeLimit, result::RuntimeResult},
     time::SimTime,
     world::{World, WorldEnterGuard},
 };
@@ -15,23 +15,18 @@ use std::{
     ops::Deref,
     panic::{PanicHookInfo, set_hook, take_hook},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, PoisonError},
 };
 
 mod bench;
 mod builder;
-mod event;
 mod events;
-mod exec;
 mod limit;
 mod result;
 
 pub mod handlers;
 
-pub(crate) use exec::*;
-
 pub use self::builder::*;
-pub use self::event::EventSink;
 pub use self::events::*;
 
 pub(crate) const FT_CQUEUE: bool = cfg!(feature = "cqueue");
@@ -52,13 +47,8 @@ pub(crate) const SYM_CROSSMARK: char = '\u{02df}';
 /// TODO
 pub struct Sim {
     /// The profiler for the simulation.
-    pub profiler: Profiler<NetEvents>,
-
-    pub(crate) error: Vec<Error>,
-
+    pub profiler: Profiler<NetEvent>,
     world: WorldEnterGuard,
-
-    future_event_set: FutureEventSet<NetEvents>,
     param: RunParameters,
 }
 
@@ -93,7 +83,11 @@ impl Sim {
     /// Returns the number of events that are remaining to be dispatched on this [`Sim`] instance.
     #[must_use]
     pub fn num_events_remaining(&self) -> usize {
-        self.future_event_set.len()
+        self.world()
+            .future_event_set
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     /// Returns the current simulation time.
@@ -184,7 +178,11 @@ impl Sim {
             println!("\u{23A2}  cqueue [{}]", symbol!(FT_CQUEUE));
             println!(
                 "\u{23A2}  Executor := {}",
-                self.future_event_set.descriptor()
+                self.world
+                    .future_event_set
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .descriptor()
             );
             println!("\u{23A2}  Event limit := {}", self.param.limit);
             println!("\u{23A3}");
@@ -298,7 +296,13 @@ impl Sim {
         };
         result.app.profiler.finish(result.app.param.itr);
 
-        if result.app.future_event_set.is_empty() && result.app.param.itr == 0 {
+        let mut fes = result
+            .app
+            .world
+            .future_event_set
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if fes.is_empty() && result.app.param.itr == 0 {
             if !result.app.param.quiet {
                 println!("\u{23A1}");
                 println!("\u{23A2} Empty simulation");
@@ -306,10 +310,11 @@ impl Sim {
                 println!("\u{23A3}");
             }
 
+            drop(fes);
             return result;
         }
 
-        if result.app.future_event_set.is_empty() {
+        if fes.is_empty() {
             if !result.app.param.quiet {
                 println!("\u{23A1}");
                 println!("\u{23A2} Simulation ended");
@@ -320,6 +325,7 @@ impl Sim {
                 println!("\u{23A3}");
             }
 
+            drop(fes);
             result
         } else {
             if !result.app.param.quiet {
@@ -328,22 +334,19 @@ impl Sim {
                 println!(
                     "\u{23A2}  Ended at event #{} with {} active events after {}",
                     result.app.param.itr,
-                    result.app.future_event_set.len(),
+                    fes.len(),
                     result.time
                 );
                 println!("\u{23A3}");
             }
 
-            result
-                .app
-                .profiler
-                .remaining
-                .reserve(result.app.future_event_set.len());
-            while !result.app.future_event_set.is_empty() {
-                let event_frame = result.app.future_event_set.fetch_next();
+            result.app.profiler.remaining.reserve(fes.len());
+            while !fes.is_empty() {
+                let event_frame = fes.fetch_next();
                 result.app.profiler.remaining.push(event_frame);
             }
 
+            drop(fes);
             result
         }
     }
@@ -355,17 +358,24 @@ impl Sim {
     /// event exists in the future event set.
     #[allow(clippy::should_implement_trait)]
     fn dispatch_event(&mut self) -> Result<bool, Failure> {
-        if self.future_event_set.is_empty() {
+        let mut future_event_set = self
+            .world
+            .future_event_set
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+
+        if future_event_set.is_empty() {
             return Ok(true);
         }
 
-        let (event, time) = self.future_event_set.fetch_next();
+        let (event, time) = future_event_set.fetch_next();
 
         if self.param.limit.applies(self.param.itr + 1, time) {
-            self.future_event_set.add(time, event);
+            future_event_set.add(time, event);
             return Ok(true);
         }
 
+        drop(future_event_set);
         self.param.itr += 1;
 
         // Let this be the only position where SimTime is changed
@@ -379,7 +389,7 @@ impl Sim {
     /// Adds and event to the future event heap, that will be handled in 'duration'
     /// time units.
     ///
-    pub fn add_event_in(&mut self, event: impl Into<NetEvents>, duration: impl Into<Duration>) {
+    pub fn add_event_in(&mut self, event: impl Into<NetEvent>, duration: impl Into<Duration>) {
         self.add_event(event, self.sim_time() + duration.into());
     }
 
@@ -388,8 +398,12 @@ impl Sim {
     /// Note that this time must be in the future i.e. greated that `sim_time`, or this
     /// function will panic.
     ///
-    pub fn add_event(&mut self, event: impl Into<NetEvents>, time: SimTime) {
-        self.future_event_set.add(time, event.into());
+    pub fn add_event(&mut self, event: impl Into<NetEvent>, time: SimTime) {
+        self.world
+            .future_event_set
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .add(time, event.into());
         self.param.event_id += 1;
     }
 }
@@ -441,17 +455,12 @@ impl Sim {
     fn at_sim_start(&mut self) -> Result<(), Failure> {
         set_hook(Box::new(panic_hook));
 
-        if !self.world.exec.is_empty() {
-            self.world().exec.finish_non_exclusive(self)?;
-        }
-        assert!(self.world.exec.is_empty());
-
         // (2.2) XNODE
 
         let xnodes = self.world.nodes();
         for node in xnodes {
             node.at_sim_start();
-            node.world().exec.finish_non_exclusive(self)?;
+            node.world().finish()?;
         }
 
         Ok(())
@@ -459,11 +468,7 @@ impl Sim {
 
     fn at_sim_end(&mut self) -> Result<(), Failure> {
         let mut error = Vec::new();
-        mem::swap(&mut error, &mut self.error);
-
-        if !self.error.is_empty() {
-            return Err(error.into());
-        }
+        mem::swap(&mut error, &mut self.world.errors.lock().unwrap());
 
         // (2.2) XNODE
 
@@ -476,9 +481,9 @@ impl Sim {
                     .unwrap_or(Vec::new()),
             );
 
-            node.world().exec.finish_non_exclusive(self)?;
+            node.world().finish()?;
         }
-        error.append(&mut self.error);
+        error.append(&mut self.world.errors.lock().unwrap());
 
         let _ = take_hook();
         if error.is_empty() {
@@ -499,7 +504,7 @@ impl Sim {
     ) {
         let msg = msg.into();
         self.add_event(
-            NetEvents::HandlerActivationEvent(HandlerActivationEvent {
+            NetEvent::HandlerActivationEvent(HandlerActivationEvent {
                 handler: handler.cast_object().downgrade(),
                 node: handler.node(),
                 activation_fn: Box::new(move || handler.receive(msg)),
@@ -543,7 +548,6 @@ fn panic_hook(info: &PanicHookInfo) {
 fn report_panic(handle: &Node, info: &PanicHookInfo) {
     let behaviour = handle.unwind_behaviour();
     if behaviour.ignore_panics {
-        println!("< ig ori");
         return;
     }
 
@@ -551,9 +555,10 @@ fn report_panic(handle: &Node, info: &PanicHookInfo) {
     let error = Error::new_current(ErrorKind::ModulePanic(payload));
 
     if behaviour.on_panic_abort {
-        handle.world().exec.report_failure(error);
+        handle.world().fail_raw(error);
     } else {
-        handle.world().exec.report_error(error);
+        println!("report panic");
+        handle.world().report_raw(error);
     }
 }
 

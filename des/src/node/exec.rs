@@ -55,7 +55,7 @@ use tokio::{
 
 use crate::{
     node::{Me, Object, Ptr, WeakPtr},
-    runtime::{NetEvents, NodeEvent, NodeEventKind},
+    runtime::{NetEvent, NodeEvent, NodeEventKind},
     time::{SimTime, TimeDriver, TimerSlot},
 };
 
@@ -582,7 +582,6 @@ impl NodeActiveGuard {
             world.is_public(),
             "Node that is about to do work is not connected to the defined world"
         );
-        assert!(world.exec.is_empty());
 
         *node.exec.initiator.lock().unwrap() = Some(initator);
         ACTIVE_NODE.swap(&mut Some(node.clone()));
@@ -695,7 +694,7 @@ impl Node {
                 *next_wakeup = next;
 
                 self.world().schedule_event(
-                    NetEvents::NodeEvent(NodeEvent {
+                    NetEvent::NodeEvent(NodeEvent {
                         node: self.clone(),
                         kind: NodeEventKind::Wakeup,
                     }),

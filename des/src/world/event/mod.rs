@@ -1,4 +1,4 @@
-use crate::{Sim, runtime::NetEvents, time::SimTime};
+use crate::{Sim, runtime::NetEvent, time::SimTime};
 
 mod event_set;
 pub(crate) use event_set::*;
@@ -10,8 +10,8 @@ pub trait EventSink<E> {
     fn add(&mut self, event: E, time: SimTime);
 }
 
-impl EventSink<NetEvents> for Sim {
-    fn add(&mut self, event: NetEvents, time: SimTime) {
+impl EventSink<NetEvent> for Sim {
+    fn add(&mut self, event: NetEvent, time: SimTime) {
         self.add_event(event, time);
     }
 }

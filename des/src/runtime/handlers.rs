@@ -102,9 +102,8 @@ impl AsyncObjectHandler {
                 Box::pin(async move {
                     let result = f(rx).await;
                     if let Err(err) = result {
-                        World::current().fail_with_error(Error::new_current(
-                            ErrorKind::ModuleFailed(Box::new(err)),
-                        ));
+                        World::current()
+                            .fail_raw(Error::new_current(ErrorKind::ModuleFailed(Box::new(err))));
                     }
                 })
             }))),

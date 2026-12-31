@@ -22,6 +22,8 @@
 //! - [`ObjUID`] an identifier for associated objects
 //! - [`current`] / [`try_current`] an API to retrieve the currently active node.
 
+#[cfg(feature = "mpi")]
+use std::sync::atomic::AtomicU32;
 use std::{
     any::{Any, TypeId, type_name},
     collections::HashMap,
@@ -55,6 +57,8 @@ type AnyBox = Box<dyn Any + Send + Sync>;
 
 /// A pointer to the node, not just some aggreagted object.
 pub type NodePtr = Arc<Node>;
+/// A node ID
+pub type NodeId = u32;
 
 /// Serializes merges, so only one thread ever holds two table locks.
 static MERGE: Mutex<()> = Mutex::new(());
@@ -62,8 +66,8 @@ static MERGE: Mutex<()> = Mutex::new(());
 /// The unique identifier for a node
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObjUID {
-    pub(crate) node: u32, // The birth node.
-    pub(crate) seq: u32,  // per-node identiy
+    pub(crate) node: NodeId, // The birth node.
+    pub(crate) seq: u32,     // per-node identiy
 }
 
 impl fmt::Debug for ObjUID {
@@ -303,7 +307,8 @@ impl Debug for Member {
 
 #[derive(Debug, Default)]
 struct Table {
-    next_seq: u32,
+    next_obj_seq: u32,
+
     // Aggregation Management
     members: Vec<Arc<Member>>,
     views: HashMap<TypeId, Vec<View>>,
@@ -315,7 +320,13 @@ struct Table {
 /// The Node
 #[derive(Debug, Default)]
 pub struct Node {
-    id: u32,
+    id: NodeId,
+
+    #[cfg(feature = "mpi")]
+    lp_id: AtomicU32,
+    #[cfg(feature = "mpi")]
+    next_event_seq: AtomicU32,
+
     table: RwLock<Table>,
     world: Weak<World>,
     exec: Exec,
@@ -349,6 +360,8 @@ impl Node {
     pub fn new_in(path: ObjectPath, world: &Arc<World>) -> Arc<Self> {
         Arc::new(Self {
             id: world.next_node_id(),
+            lp_id: AtomicU32::new(0),
+            next_event_seq: AtomicU32::new(0),
             table: RwLock::new(Table {
                 path,
                 ..Default::default()
@@ -361,8 +374,23 @@ impl Node {
 
     /// The internal node ID
     #[must_use]
-    pub fn id(&self) -> u32 {
+    pub fn id(&self) -> NodeId {
         self.id
+    }
+
+    /// The logical process ID
+    #[must_use]
+    #[cfg(feature = "mpi")]
+    pub fn lp_id(&self) -> u32 {
+        self.lp_id.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Seq
+    #[must_use]
+    #[cfg(feature = "mpi")]
+    pub fn next_event_seq(&self) -> u32 {
+        self.next_event_seq
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The number of attached objects
@@ -480,9 +508,9 @@ impl Node {
 
             let uid = ObjUID {
                 node: cur.id,
-                seq: t.next_seq,
+                seq: t.next_obj_seq,
             };
-            t.next_seq += 1;
+            t.next_obj_seq += 1;
             link.uid.set(uid).expect("illegal state");
 
             // (2.2) Create backlink to newest aggregate (close fn calls)

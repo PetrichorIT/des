@@ -4,17 +4,16 @@ use crate::{
 };
 use std::{fmt::Debug, sync::Arc};
 
-///
 /// The event set for a [`Sim`].
 #[derive(Debug)]
-pub enum NetEvents {
+pub enum NetEvent {
     /// New handler activation API
     HandlerActivationEvent(HandlerActivationEvent),
     /// A shared node event
     NodeEvent(NodeEvent),
 }
 
-impl NetEvents {
+impl NetEvent {
     /// Handles the execution of a network event.
     ///
     /// # Errors
@@ -47,9 +46,10 @@ pub struct HandlerActivationEvent {
 
 impl HandlerActivationEvent {
     fn handle(self, rt: &mut Sim) -> Result<(), Failure> {
+        debug_assert!(Arc::ptr_eq(rt, &self.node.world()));
         self.node
             .handle_activation(self.handler, self.activation_fn);
-        self.node.world().exec.finish_non_exclusive(rt)
+        self.node.world().finish()
     }
 }
 
@@ -78,8 +78,9 @@ pub enum NodeEventKind {
 
 impl NodeEvent {
     fn handle(self, rt: &mut Sim) -> Result<(), Failure> {
+        debug_assert!(Arc::ptr_eq(rt, &self.node.world()));
         self.node.handle_node_scope(self.kind);
-        self.node.world().exec.finish_non_exclusive(rt)
+        self.node.world().finish()
     }
 }
 

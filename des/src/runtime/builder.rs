@@ -21,7 +21,11 @@
 
 #[cfg(feature = "cqueue")]
 use std::time::Duration;
-use std::{fmt, ops::Deref, sync::Arc};
+use std::{
+    fmt,
+    ops::Deref,
+    sync::{Arc, PoisonError},
+};
 
 use rand::SeedableRng;
 
@@ -29,7 +33,7 @@ use crate::{
     ObjectPath, Sim,
     net::{Channel, medium::Medium},
     node::{Node, NodePtr, Object, Ptr, UnwindBehaviour},
-    runtime::{RunParameters, State, bench::Profiler, event::FutureEventSet, limit::RuntimeLimit},
+    runtime::{RunParameters, State, bench::Profiler, limit::RuntimeLimit},
     time::SimTime,
     world::{World, WorldEnterGuard},
 };
@@ -47,9 +51,9 @@ pub struct SimBuilder {
     start_time: SimTime,
 
     #[cfg(feature = "cqueue")]
-    pub(super) cqueue_num_buckets: usize,
+    pub(crate) cqueue_num_buckets: usize,
     #[cfg(feature = "cqueue")]
-    pub(super) cqueue_bucket_timespan: Duration,
+    pub(crate) cqueue_bucket_timespan: Duration,
 
     world: WorldEnterGuard,
 }
@@ -130,11 +134,13 @@ impl SimBuilder {
     /// Builds the simulation with the given application.
     #[must_use]
     pub fn build(self) -> Sim {
-        let future_event_set = FutureEventSet::new_with(&self);
+        self.world
+            .future_event_set
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .rebuild_with(&self);
         self.start_time.set_now(&self.world);
-
         Sim {
-            error: Vec::new(),
             world: self.world,
             param: RunParameters {
                 state: State::Ready,
@@ -144,7 +150,6 @@ impl SimBuilder {
                 quiet: self.quiet,
             },
             profiler: Profiler::default(),
-            future_event_set,
         }
     }
 }

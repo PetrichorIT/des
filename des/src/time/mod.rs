@@ -54,7 +54,7 @@ use crate::world::World;
 /// A specific point of time in the simulation, nanosecond percision.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
-pub struct SimTime(u64);
+pub struct SimTime(pub(crate) u64);
 
 #[inline]
 #[allow(clippy::cast_possible_truncation)]

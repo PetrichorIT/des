@@ -18,14 +18,19 @@ use rand::{
 };
 
 use crate::{
+    Error, Failure,
     node::{NodePtr, UnwindBehaviour},
-    runtime::EventExecutionContext,
+    runtime::NetEvent,
+    world::event::FutureEventSet,
 };
 
 pub mod config;
 
+mod event;
 mod exec;
+mod mpi;
 
+pub use self::event::*;
 pub use self::exec::{fail, report};
 
 /// The shared global state of the world
@@ -39,7 +44,10 @@ pub struct World {
 
     pub(crate) t_now: AtomicU64,
     pub(crate) rng: RngBox,
-    pub(crate) exec: EventExecutionContext,
+    // pub(crate) exec: EventExecutionContext,
+    pub(crate) errors: Mutex<Vec<Error>>,
+    pub(crate) failure: Mutex<Option<Failure>>,
+    pub(crate) future_event_set: Mutex<FutureEventSet<NetEvent>>,
 }
 
 pub(crate) struct RngBox(Mutex<Box<dyn RngCore + Send>>);

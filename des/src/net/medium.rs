@@ -60,6 +60,15 @@ pub trait Medium: Any + Send + Sync {
         let _ = (src, dst);
         true
     }
+
+    /// Lower bound on `delay(src, dst, ..)` that cannot be affected by other traffic.
+    /// `None` (or zero) means "stateful or unknown": all members are kept in one LP. This
+    /// should be the default anwser.
+    #[cfg(feature = "mpi")]
+    fn lookahead(&self, src: &Endpoint, dst: &Endpoint) -> Option<Duration> {
+        let _ = (src, dst);
+        None
+    }
 }
 
 //
@@ -89,6 +98,11 @@ object!(FixedDelay: Medium);
 impl Medium for FixedDelay {
     fn delay(&self, _: &Endpoint, _: &Endpoint, _: &mut Message) -> Duration {
         self.0
+    }
+
+    #[cfg(feature = "mpi")]
+    fn lookahead(&self, _src: &Endpoint, _dst: &Endpoint) -> Option<Duration> {
+        Some(self.0)
     }
 }
 
@@ -129,5 +143,10 @@ impl Medium for DatarateLimited {
         let transmission_delay = (msg.byte_len() * 8) as f64 / self.bitrate as f64;
         *self.lock() = SimTime::now() + transmission_delay;
         self.delay + Duration::from_secs_f64(transmission_delay)
+    }
+
+    #[cfg(feature = "mpi")]
+    fn lookahead(&self, _src: &Endpoint, _dst: &Endpoint) -> Option<Duration> {
+        Some(self.delay)
     }
 }

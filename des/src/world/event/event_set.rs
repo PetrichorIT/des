@@ -172,6 +172,7 @@ pub(crate) use self::cqueue_impl::*;
 mod cqueue_impl {
     use crate::time::SimTime;
     use des_cqueue::CQueue;
+    use std::{fmt, time::Duration};
 
     pub(crate) struct FutureEventSet<E> {
         inner: CQueue<E>,
@@ -191,10 +192,19 @@ mod cqueue_impl {
             self.inner.is_empty()
         }
 
-        pub(crate) fn new_with(options: &crate::SimBuilder) -> Self {
-            Self {
-                inner: CQueue::new(options.cqueue_num_buckets, options.cqueue_bucket_timespan),
+        pub(crate) fn rebuild_with(&mut self, options: &crate::SimBuilder) {
+            if options.cqueue_num_buckets == 1024
+                && options.cqueue_bucket_timespan == Duration::from_secs_f64(0.0025)
+            {
+                return;
             }
+
+            let mut new = CQueue::new(options.cqueue_num_buckets, options.cqueue_bucket_timespan);
+            while !self.is_empty() {
+                let (event, time) = self.inner.fetch_next();
+                new.add(time.as_nanos(), event);
+            }
+            self.inner = new;
         }
 
         #[allow(clippy::needless_pass_by_value)]
@@ -206,6 +216,22 @@ mod cqueue_impl {
         #[allow(clippy::needless_pass_by_value)]
         pub(crate) fn add(&mut self, time: SimTime, event: impl Into<E>) {
             self.inner.add(u128::from(time.nanos()), event.into());
+        }
+    }
+
+    unsafe impl<E: Send> Send for FutureEventSet<E> {}
+
+    impl<E> Default for FutureEventSet<E> {
+        fn default() -> Self {
+            Self {
+                inner: CQueue::new(1024, Duration::from_secs_f64(0.0025)),
+            }
+        }
+    }
+
+    impl<E> fmt::Debug for FutureEventSet<E> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("CQueue").finish_non_exhaustive()
         }
     }
 }

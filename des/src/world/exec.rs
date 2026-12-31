@@ -1,10 +1,10 @@
-use std::error::Error as StdError;
+use std::{error::Error as StdError, iter::once, sync::PoisonError};
 
 use crate::{
-    Error,
+    Error, Failure,
     net::{Receiver, message::Message},
     node::Ptr,
-    runtime::{HandlerActivationEvent, NetEvents},
+    runtime::{HandlerActivationEvent, NetEvent},
     time::SimTime,
 };
 
@@ -51,8 +51,8 @@ impl World {
         time: SimTime,
         act: impl FnOnce(Ptr<T>) + Send + 'static,
     ) {
-        self.exec.schedule_event(
-            NetEvents::HandlerActivationEvent(HandlerActivationEvent {
+        self.schedule_event(
+            NetEvent::HandlerActivationEvent(HandlerActivationEvent {
                 handler: handler.cast_object().downgrade(),
                 node: handler.node(),
                 activation_fn: Box::new(move || act(handler)),
@@ -64,8 +64,8 @@ impl World {
     /// TODO: Doc
     #[track_caller]
     pub fn schedule_message(&self, msg: Message, time: SimTime, handler: Ptr<dyn Receiver>) {
-        self.exec.schedule_event(
-            NetEvents::HandlerActivationEvent(HandlerActivationEvent {
+        self.schedule_event(
+            NetEvent::HandlerActivationEvent(HandlerActivationEvent {
                 handler: handler.cast_object().downgrade(),
                 node: handler.node(),
                 activation_fn: Box::new(move || handler.receive(msg)),
@@ -76,8 +76,12 @@ impl World {
 
     /// Low-level event scheduling
     #[track_caller]
-    pub fn schedule_event(&self, events: NetEvents, time: SimTime) {
-        self.exec.schedule_event(events, time);
+    pub fn schedule_event(&self, events: NetEvent, time: SimTime) {
+        let mut set = self
+            .future_event_set
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        set.add(time, events);
     }
 
     /// Reports an error that will fail the current simulation. This will
@@ -92,7 +96,12 @@ impl World {
     /// Note that a runtime is active if a instance of [`Sim`](crate::Sim) exists.
     #[track_caller]
     pub fn report<E: Into<Box<dyn StdError + Send + Sync>>>(&self, e: E) {
-        self.exec.report_error(Error::other(e));
+        self.report_raw(Error::other(e));
+    }
+
+    pub(crate) fn report_raw(&self, e: Error) {
+        let mut error = self.errors.lock().unwrap_or_else(PoisonError::into_inner);
+        error.push(e);
     }
 
     /// Fail the current simulation with the given error. This will terminate
@@ -106,11 +115,27 @@ impl World {
     /// Note that a runtime is active if a instance of [`Sim`](crate::Sim) exists.
     #[track_caller]
     pub fn fail<E: Into<Box<dyn StdError + Send + Sync>>>(&self, e: E) {
-        self.exec.report_failure(Error::other(e));
+        self.fail_raw(Error::other(e));
     }
 
     #[track_caller]
-    pub(crate) fn fail_with_error(&self, error: Error) {
-        self.exec.report_failure(error);
+    pub(crate) fn fail_raw(&self, error: Error) {
+        let mut failure = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
+        match failure.as_mut() {
+            None => *failure = Some(Failure::from(error)),
+            Some(existing) => existing.extend(once(error)),
+        }
+    }
+
+    pub(crate) fn finish(&self) -> Result<(), Failure> {
+        let failure = self
+            .failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match failure {
+            None => Ok(()),
+            Some(f) => Err(f),
+        }
     }
 }

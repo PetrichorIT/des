@@ -51,12 +51,7 @@ impl<E> Profiler<E> {
 
 impl<E> Default for Profiler<E> {
     fn default() -> Self {
-        let target = if cfg!(feature = "miri") {
-            PathBuf::from("sim-run") // default for miri run, to ignore external calls
-        } else {
-            std::env::current_exe().unwrap_or_default()
-        };
-
+        let target = std::env::current_exe().unwrap_or_default();
         let target_is_release = !cfg!(debug_assertions);
 
         let mut exec = target
@@ -78,11 +73,7 @@ impl<E> Default for Profiler<E> {
             exec,
             target_is_release,
 
-            simulation_start: if cfg!(feature = "miri") {
-                SystemTime::UNIX_EPOCH
-            } else {
-                SystemTime::now()
-            },
+            simulation_start: SystemTime::now(),
             time_start: Instant::now(),
             duration: Duration::ZERO,
 

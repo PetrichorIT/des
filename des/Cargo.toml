@@ -18,15 +18,13 @@ version = "0.6.2"
 default = ["full"]
 
 # Include everything used for default test runs.
-full = [ "cqueue", "macros", "serde"]
+full = [ "cqueue", "macros", "mpi"]
 
-serde = []
 macros = ["dep:des-macros"]
 cqueue = ["dep:des-cqueue"]
 log-internal = []
-tracing = []
-
-miri = []
+serde = []
+mpi = []
 
 unstable-tokio-enable-time = ["tokio/time"]
 

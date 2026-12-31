@@ -5,6 +5,8 @@ use super::*;
 #[test]
 #[serial]
 fn unidirectional_receive() {
+    // crate::tracing::init();
+
     let mut sim = Sim::new();
     let log_a = Log::default();
     let log_b = Log::default();
