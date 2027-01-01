@@ -28,7 +28,6 @@ mod cqueue {
 
     impl PrioityQueue for CQueue<NetEvent> {
         fn push(&mut self, key: EventKey, event: NetEvent) {
-            println!("sched event cqueu");
             self.add(key.0, event);
         }
 
@@ -40,7 +39,7 @@ mod cqueue {
         }
 
         fn peek_time(&self) -> Option<EventKey> {
-            todo!()
+            CQueue::peek_front(self).map(SimTime)
         }
 
         fn is_empty(&self) -> bool {

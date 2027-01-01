@@ -162,6 +162,18 @@ impl<T> DualLinkedList<T> {
             Some(EventNode::into_inner(node))
         }
     }
+
+    pub(super) fn peek_min(&self) -> Option<Time> {
+        let node = unsafe { Box::from_raw_in(self.head.next, self.alloc) };
+        if node.next.is_null() {
+            // The node that would have been returned is the tail.
+            // Thus forgett this Box, since the tail is allready owned by self.
+            std::mem::forget(node);
+            None
+        } else {
+            Some(node.time)
+        }
+    }
 }
 
 impl<T> Drop for DualLinkedList<T> {

@@ -36,7 +36,7 @@ use crate::{
     node::{Node, NodePtr, Object, Ptr, UnwindBehaviour},
     runtime::{RunParameters, State, bench::Profiler, limit::RuntimeLimit},
     time::SimTime,
-    world::{StandardScheduler, World, WorldEnterGuard},
+    world::{Scheduler, StandardScheduler, World, WorldEnterGuard},
 };
 
 /// A builder wrapping a `Sim` object.
@@ -136,15 +136,18 @@ impl SimBuilder {
     #[must_use]
     #[allow(clippy::missing_panics_doc)]
     pub fn build(self) -> Sim {
-        // TODO: make configurable
+        Self::build_with(
+            self,
+            StandardScheduler::new(CQueue::new(1024, Duration::from_secs_f64(0.0025))),
+        )
+    }
+
+    /// Builds the simulation with the given application.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn build_with(self, sched: impl Scheduler + 'static) -> Sim {
         assert!(
-            self.world
-                .sched
-                .set(Box::new(StandardScheduler::new(CQueue::new(
-                    1024,
-                    Duration::from_secs_f64(0.0025),
-                ))))
-                .is_ok(),
+            self.world.sched.set(Box::new(sched)).is_ok(),
             "world.sched set before it should be set"
         );
         for (time, event) in self

@@ -214,6 +214,11 @@ impl World {
         }
     }
 
+    /// Returns a realtime event injector
+    pub fn sched_injector(self: &Arc<World>) -> Option<RealtimeInjector> {
+        self.sched.get()?.injector(self)
+    }
+
     /// A headless world, that occupies the current world slote
     #[cfg(test)]
     pub(crate) fn headless() -> WorldEnterGuard {

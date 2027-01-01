@@ -1,13 +1,13 @@
 use std::{
     fmt::Debug,
     sync::{
-        Condvar, Mutex,
-        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use crate::{runtime::NetEvent, time::SimTime};
+use crate::{runtime::NetEvent, time::SimTime, world::World};
 
 mod queue;
 
@@ -20,11 +20,15 @@ pub type EventKey = SimTime;
 pub trait Scheduler: Send + Sync {
     /// Schedules an event with a given key.
     fn schedule(&self, key: EventKey, event: NetEvent);
-    /// Retrieves the timestamp an externale event shoud use, based on the current state of the simulation clock
-    fn wall_time_now(&self, sim_clock: SimTime) -> SimTime;
+
     /// Retrieves the next event that shall be executed. The event execution begins
     /// immediatly after this function returns.
     fn next_event(&self) -> Option<(EventKey, NetEvent)>;
+
+    /// Provides an external event injector if allowed.
+    fn injector(&self, _world: &Arc<World>) -> Option<RealtimeInjector> {
+        None
+    }
 }
 
 /// A normal scheduler that dispatches
@@ -47,10 +51,6 @@ impl<Q: PrioityQueue + Send> Scheduler for StandardScheduler<Q> {
         self.queue.lock().unwrap().push(key, event);
     }
 
-    fn wall_time_now(&self, sim_clock: SimTime) -> SimTime {
-        sim_clock
-    }
-
     fn next_event(&self) -> Option<(EventKey, NetEvent)> {
         self.queue.lock().unwrap().pop()
     }
@@ -60,11 +60,44 @@ impl<Q: PrioityQueue + Send> Scheduler for StandardScheduler<Q> {
 #[derive(Debug)]
 pub struct RealTimeScheduler<Q> {
     queue: Mutex<Q>,
-
-    notify: Condvar,
+    injectors: Arc<AtomicUsize>,
+    notify: Arc<Condvar>,
     wall_start: Instant,
     head_time_ns: AtomicU64,
     spin_threshold: Duration,
+}
+
+/// A handle to inject externally produced events
+#[derive(Debug)]
+pub struct RealtimeInjector {
+    world: Arc<World>,
+    wall_start: Instant,
+    injectors_ref: Arc<AtomicUsize>,
+    condvar: Arc<Condvar>,
+}
+
+impl RealtimeInjector {
+    /// Schedules an externally sourced event.
+    pub fn schedule_external(&self, event: NetEvent) -> SimTime {
+        self.schedule_external_with(|_| event)
+    }
+
+    /// Schedules an externally sourced event with a timestamp.
+    pub fn schedule_external_with(&self, builder: impl FnOnce(SimTime) -> NetEvent) -> SimTime {
+        let wall_elapsed_ns = self.wall_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        // Clamp to >= now + 1ns so straggler external inputs never land in the past.
+        let timestamp = SimTime(wall_elapsed_ns.max(self.world.now().0.saturating_add(1)));
+        let event = builder(timestamp);
+        self.world.schedule_event(event, timestamp);
+        timestamp
+    }
+}
+
+impl Drop for RealtimeInjector {
+    fn drop(&mut self) {
+        self.injectors_ref.fetch_sub(1, Ordering::Release);
+        self.condvar.notify_one();
+    }
 }
 
 const DEFAULT_SPIN_THRESHOLD: Duration = Duration::from_micros(200);
@@ -75,7 +108,8 @@ impl<Q: PrioityQueue> RealTimeScheduler<Q> {
         let initial_head = queue.peek_time().map_or(u64::MAX, |t| t.0);
         Self {
             queue: Mutex::new(queue),
-            notify: Condvar::new(),
+            injectors: Arc::default(),
+            notify: Arc::default(),
             wall_start: Instant::now(),
             head_time_ns: AtomicU64::new(initial_head),
             spin_threshold: DEFAULT_SPIN_THRESHOLD,
@@ -95,14 +129,14 @@ impl<Q: PrioityQueue + Send> Scheduler for RealTimeScheduler<Q> {
         }
     }
 
-    fn wall_time_now(&self, sim_clock: SimTime) -> SimTime {
-        #[allow(clippy::cast_possible_truncation)]
-        let wall_elapsed_ns = self
-            .wall_start
-            .elapsed()
-            .as_nanos()
-            .min(u128::from(u64::MAX)) as u64;
-        SimTime(wall_elapsed_ns.max(sim_clock.0.saturating_add(1)))
+    fn injector(&self, world: &Arc<World>) -> Option<RealtimeInjector> {
+        self.injectors.fetch_add(1, Ordering::Release);
+        Some(RealtimeInjector {
+            wall_start: self.wall_start,
+            world: world.clone(),
+            injectors_ref: self.injectors.clone(),
+            condvar: self.notify.clone(),
+        })
     }
 
     fn next_event(&self) -> Option<(EventKey, NetEvent)> {
@@ -110,6 +144,10 @@ impl<Q: PrioityQueue + Send> Scheduler for RealTimeScheduler<Q> {
 
         loop {
             let Some(next_time) = queue.peek_time() else {
+                if self.injectors.load(Ordering::Acquire) == 0 {
+                    return None;
+                }
+
                 // Queue is currently empty; park until an external thread schedules an event.
                 self.head_time_ns.store(u64::MAX, Ordering::Release);
                 queue = self.notify.wait(queue).unwrap();

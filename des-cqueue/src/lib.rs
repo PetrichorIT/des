@@ -215,6 +215,37 @@ impl<E> CQueue<E> {
         }
     }
 
+    /// Peek
+    pub fn peek_front(&self) -> Option<u64> {
+        if self.is_empty() {
+            None
+        } else {
+            if let Some((_, time, _)) = self.zero_event_bucket.front() {
+                return Some(*time);
+            }
+
+            let mut head = self.head;
+            let mut t1 = self.t1;
+            loop {
+                // Move until full bucket is found.
+                while self.buckets[head].is_empty() {
+                    head = (self.head + 1) % self.num_buckets;
+                    t1 += self.size_buckets;
+                }
+
+                // Bucket with > 0 elements found
+                let min = self.buckets[head].front_time();
+                if min > t1 {
+                    head = (head + 1) % self.num_buckets;
+                    t1 += self.size_buckets;
+                    continue;
+                }
+
+                return self.buckets[head].peek_min();
+            }
+        }
+    }
+
     /// Fetches the smalles event from the calender queue.
     ///
     /// # Panics
