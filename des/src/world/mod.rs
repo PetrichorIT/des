@@ -6,7 +6,7 @@ use std::{
     ops::Deref,
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak,
         atomic::{AtomicU32, AtomicU64, Ordering},
     },
 };
@@ -21,20 +21,20 @@ use crate::{
     Error, Failure,
     node::{NodePtr, UnwindBehaviour},
     runtime::NetEvent,
-    world::event::FutureEventSet,
+    time::SimTime,
 };
 
 pub mod config;
 
-mod event;
 mod exec;
 mod mpi;
+mod scheduler;
 
-pub use self::event::*;
 pub use self::exec::{fail, report};
+pub use self::scheduler::*;
 
 /// The shared global state of the world
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct World {
     nodes: Mutex<Vec<NodePtr>>,
     node_id: AtomicU32,
@@ -47,7 +47,17 @@ pub struct World {
     // pub(crate) exec: EventExecutionContext,
     pub(crate) errors: Mutex<Vec<Error>>,
     pub(crate) failure: Mutex<Option<Failure>>,
-    pub(crate) future_event_set: Mutex<FutureEventSet<NetEvent>>,
+
+    pub(crate) sched: OnceLock<Box<dyn Scheduler>>,
+    pub(crate) initial_event_queue: Mutex<Vec<(SimTime, NetEvent)>>,
+}
+
+impl fmt::Debug for World {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("World")
+            .field("nodes", &self.nodes)
+            .finish_non_exhaustive()
+    }
 }
 
 pub(crate) struct RngBox(Mutex<Box<dyn RngCore + Send>>);
@@ -75,7 +85,6 @@ struct Entry {
     scopes: usize,
 }
 
-#[derive(Debug)]
 pub(crate) struct WorldEnterGuard {
     world: Arc<World>,
     prev: Option<Arc<World>>,
@@ -140,6 +149,10 @@ impl World {
     }
 
     /// Access the world.
+    ///
+    /// # Panics
+    ///
+    /// This function panics if no world is currently active
     pub fn with_current<R>(f: impl FnOnce(&Arc<World>) -> R) -> R {
         Self::try_with_current(f).expect(PANIC_NO_WORLD)
     }
@@ -206,6 +219,15 @@ impl World {
     pub(crate) fn headless() -> WorldEnterGuard {
         let world = Arc::new(World::default());
         world.enter_guard()
+    }
+
+    pub(crate) fn now(&self) -> SimTime {
+        SimTime(self.t_now.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn advance_time(&self, next: SimTime) {
+        assert!(next >= self.now(), "cannot time travel");
+        self.t_now.store(next.0, Ordering::Release);
     }
 
     /// Indicates whether this world is the process wide world.

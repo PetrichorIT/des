@@ -33,7 +33,6 @@ use serde::{Deserialize, Serialize};
 
 use std::fmt::{Debug, Display};
 use std::ops::{Div, Sub, SubAssign};
-use std::sync::atomic::Ordering;
 
 pub mod error;
 
@@ -80,10 +79,6 @@ const fn try_nanos(dur: Duration) -> Option<u64> {
 }
 
 impl SimTime {
-    pub(crate) fn nanos(self) -> u64 {
-        self.0
-    }
-
     /// Returns an instant corresponding to "now" in the simulation context.
     ///
     /// # Examples
@@ -96,19 +91,14 @@ impl SimTime {
     #[must_use]
     #[track_caller]
     pub fn now() -> Self {
-        SimTime(World::with_current(|w| w.t_now.load(Ordering::Acquire)))
+        World::with_current(|w| w.now())
     }
 
     /// Returns an instant corresponding to "now" in the simulation context. If no
     /// context exists returns `None`.
     #[must_use]
     pub fn try_now() -> Option<Self> {
-        World::try_with_current(|w| w.t_now.load(Ordering::Acquire)).map(SimTime)
-    }
-
-    /// Sets the now-time
-    pub fn set_now(self, world: &World) {
-        world.t_now.store(self.0, Ordering::Release);
+        World::try_with_current(|w| w.now())
     }
 
     /// Constructs an instance of `SimTime` from a give duration since `SimTime::ZERO`.

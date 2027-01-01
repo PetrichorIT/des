@@ -39,7 +39,9 @@ struct SendOnSimStart(Tx, TakeOnce<Vec<(Message, Option<Endpoint>)>>);
 
 object!(SendOnSimStart; {
     fn at_sim_start(&self) {
+
         for (msg, ep) in self.1.take().unwrap() {
+                 println!("sim start {msg:?}");
             if let Some(ep) = ep {
                 self.0.send_to(ep, msg).unwrap();
             } else {

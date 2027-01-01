@@ -27,6 +27,7 @@ use std::{
     sync::{Arc, PoisonError},
 };
 
+use des_cqueue::CQueue;
 use rand::SeedableRng;
 
 use crate::{
@@ -35,7 +36,7 @@ use crate::{
     node::{Node, NodePtr, Object, Ptr, UnwindBehaviour},
     runtime::{RunParameters, State, bench::Profiler, limit::RuntimeLimit},
     time::SimTime,
-    world::{World, WorldEnterGuard},
+    world::{StandardScheduler, World, WorldEnterGuard},
 };
 
 /// A builder wrapping a `Sim` object.
@@ -133,13 +134,30 @@ impl SimBuilder {
 
     /// Builds the simulation with the given application.
     #[must_use]
+    #[allow(clippy::missing_panics_doc)]
     pub fn build(self) -> Sim {
-        self.world
-            .future_event_set
+        // TODO: make configurable
+        assert!(
+            self.world
+                .sched
+                .set(Box::new(StandardScheduler::new(CQueue::new(
+                    1024,
+                    Duration::from_secs_f64(0.0025),
+                ))))
+                .is_ok(),
+            "world.sched set before it should be set"
+        );
+        for (time, event) in self
+            .world
+            .initial_event_queue
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .rebuild_with(&self);
-        self.start_time.set_now(&self.world);
+            .drain(..)
+        {
+            self.world.schedule_event(event, time);
+        }
+
+        self.world.advance_time(self.start_time);
         Sim {
             world: self.world,
             param: RunParameters {

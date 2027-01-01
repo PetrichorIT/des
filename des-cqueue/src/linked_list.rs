@@ -1,7 +1,7 @@
 use crate::Time;
 
 use super::{EventHandle, alloc::CQueueAlloc};
-use std::{fmt::Debug, time::Duration};
+use std::fmt::Debug;
 
 pub(crate) struct DualLinkedList<E> {
     alloc: CQueueAlloc,
@@ -134,7 +134,7 @@ impl<T> DualLinkedList<T> {
     }
 
     /// Removes the element with the earliest time from the queue.
-    pub(super) fn pop_min(&mut self) -> Option<(T, Duration)> {
+    pub(super) fn pop_min(&mut self) -> Option<(T, Time)> {
         let node = unsafe { Box::from_raw_in(self.head.next, self.alloc) };
         if node.next.is_null() {
             // The node that would have been returned is the tail.
@@ -211,13 +211,10 @@ impl<T> EventNode<T> {
     }
 
     #[allow(clippy::boxed_local)]
-    fn into_inner(mut this: Box<Self, CQueueAlloc>) -> (T, Duration) {
+    fn into_inner(mut this: Box<Self, CQueueAlloc>) -> (T, Time) {
         // SAFTEY:
         // This function may only be applied to nodes that are
         // neither head nor tail. Such notes allways contain a value
-        (
-            unsafe { this.value.take().unwrap_unchecked() },
-            Duration::from_nanos_u128(this.time),
-        )
+        (unsafe { this.value.take().unwrap_unchecked() }, this.time)
     }
 }

@@ -15,7 +15,7 @@ use std::{
     ops::Deref,
     panic::{PanicHookInfo, set_hook, take_hook},
     path::PathBuf,
-    sync::{Arc, PoisonError},
+    sync::Arc,
 };
 
 mod bench;
@@ -60,6 +60,18 @@ struct RunParameters {
     quiet: bool,
 }
 
+/// Which scheduler the simulation should use.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SchedulerKind {
+    /// A normal scheduler, which executes events as soon as possible.
+    /// `SimTime` has no connection to wall time.
+    #[default]
+    Normal,
+    /// A realtime scheduler, which keeps `SimTime` in sync with the
+    /// wall time.
+    RealTime,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum State {
     Ready,
@@ -78,16 +90,6 @@ impl Sim {
     #[must_use]
     pub fn num_events_dispatched(&self) -> usize {
         self.param.itr
-    }
-
-    /// Returns the number of events that are remaining to be dispatched on this [`Sim`] instance.
-    #[must_use]
-    pub fn num_events_remaining(&self) -> usize {
-        self.world()
-            .future_event_set
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
     }
 
     /// Returns the current simulation time.
@@ -176,14 +178,7 @@ impl Sim {
             println!("\u{23A1}");
             println!("\u{23A2} Simulation starting");
             println!("\u{23A2}  cqueue [{}]", symbol!(FT_CQUEUE));
-            println!(
-                "\u{23A2}  Executor := {}",
-                self.world
-                    .future_event_set
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .descriptor()
-            );
+            // TODO: add scheduler information.
             println!("\u{23A2}  Event limit := {}", self.param.limit);
             println!("\u{23A3}");
         }
@@ -296,13 +291,16 @@ impl Sim {
         };
         result.app.profiler.finish(result.app.param.itr);
 
-        let mut fes = result
-            .app
-            .world
-            .future_event_set
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if fes.is_empty() && result.app.param.itr == 0 {
+        let mut fes = result.app.world.sched.get().unwrap();
+        while let Some(event_frame) = fes.next_event() {
+            result
+                .app
+                .profiler
+                .remaining
+                .push((event_frame.1, event_frame.0)); // TODO: fix
+        }
+
+        if result.app.profiler.remaining.is_empty() && result.app.param.itr == 0 {
             if !result.app.param.quiet {
                 println!("\u{23A1}");
                 println!("\u{23A2} Empty simulation");
@@ -310,11 +308,10 @@ impl Sim {
                 println!("\u{23A3}");
             }
 
-            drop(fes);
             return result;
         }
 
-        if fes.is_empty() {
+        if result.app.profiler.remaining.is_empty() {
             if !result.app.param.quiet {
                 println!("\u{23A1}");
                 println!("\u{23A2} Simulation ended");
@@ -325,7 +322,6 @@ impl Sim {
                 println!("\u{23A3}");
             }
 
-            drop(fes);
             result
         } else {
             if !result.app.param.quiet {
@@ -334,19 +330,12 @@ impl Sim {
                 println!(
                     "\u{23A2}  Ended at event #{} with {} active events after {}",
                     result.app.param.itr,
-                    fes.len(),
+                    result.app.profiler.remaining.is_empty(),
                     result.time
                 );
                 println!("\u{23A3}");
             }
 
-            result.app.profiler.remaining.reserve(fes.len());
-            while !fes.is_empty() {
-                let event_frame = fes.fetch_next();
-                result.app.profiler.remaining.push(event_frame);
-            }
-
-            drop(fes);
             result
         }
     }
@@ -358,28 +347,19 @@ impl Sim {
     /// event exists in the future event set.
     #[allow(clippy::should_implement_trait)]
     fn dispatch_event(&mut self) -> Result<bool, Failure> {
-        let mut future_event_set = self
-            .world
-            .future_event_set
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-
-        if future_event_set.is_empty() {
+        let Some((time, event)) = self.world.sched.wait().next_event() else {
             return Ok(true);
-        }
-
-        let (event, time) = future_event_set.fetch_next();
+        };
 
         if self.param.limit.applies(self.param.itr + 1, time) {
-            future_event_set.add(time, event);
+            self.world.schedule_event(event, time);
             return Ok(true);
         }
 
-        drop(future_event_set);
         self.param.itr += 1;
 
         // Let this be the only position where SimTime is changed
-        time.set_now(&self.world);
+        self.world.advance_time(time);
         event.handle(self)?;
 
         Ok(false)
@@ -399,11 +379,7 @@ impl Sim {
     /// function will panic.
     ///
     pub fn add_event(&mut self, event: impl Into<NetEvent>, time: SimTime) {
-        self.world
-            .future_event_set
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .add(time, event.into());
+        self.world.schedule_event(event.into(), time);
         self.param.event_id += 1;
     }
 }

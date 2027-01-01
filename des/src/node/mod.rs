@@ -360,7 +360,9 @@ impl Node {
     pub fn new_in(path: ObjectPath, world: &Arc<World>) -> Arc<Self> {
         Arc::new(Self {
             id: world.next_node_id(),
+            #[cfg(feature = "mpi")]
             lp_id: AtomicU32::new(0),
+            #[cfg(feature = "mpi")]
             next_event_seq: AtomicU32::new(0),
             table: RwLock::new(Table {
                 path,

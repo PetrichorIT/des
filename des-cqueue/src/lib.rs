@@ -6,6 +6,7 @@
     unreachable_pub,
     clippy::dbg_macro
 )]
+#![allow(clippy::cast_possible_truncation)]
 //! An implementation of a calendar queue to speed up simulation execution times.
 
 use std::{
@@ -58,14 +59,16 @@ pub struct CQueue<E> {
     pub(crate) len: usize,
 }
 
-type Time = u128;
+unsafe impl<E: Send> Send for CQueue<E> {}
+
+type Time = u64;
 
 /// A handle that identifies a event.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct EventHandle<E> {
     _phantom: PhantomData<E>,
     id: usize,
-    time: u128,
+    time: Time,
 }
 
 impl<E> CQueue<E> {
@@ -75,7 +78,7 @@ impl<E> CQueue<E> {
         format!(
             "CTimeVDeque({}, {:?})",
             self.num_buckets,
-            Duration::from_nanos_u128(self.size_buckets)
+            Duration::from_nanos(self.size_buckets)
         )
     }
 
@@ -109,20 +112,20 @@ impl<E> CQueue<E> {
     /// This acts as a lower bound to the insertion of new events.
     #[must_use]
     pub fn time(&self) -> Duration {
-        Duration::from_nanos_u128(self.t_current)
+        Duration::from_nanos(self.t_current)
     }
 
     /// Creates a new parameteriszed `CQueue`.
     #[must_use]
     pub fn new(num_buckets: usize, size_buckets: Duration) -> Self {
         // essentialy t*n
-        let t_all = size_buckets.as_nanos() * num_buckets as u128;
+        let t_all = size_buckets.as_nanos() as Time * num_buckets as Time;
 
         let mut alloc = Box::new(CQueueAllocInner::new());
 
         Self {
             num_buckets,
-            size_buckets: size_buckets.as_nanos(),
+            size_buckets: size_buckets.as_nanos() as Time,
 
             zero_event_bucket: VecDeque::with_capacity(64),
             buckets: std::iter::repeat_with(|| DualLinkedList::new(alloc.handle()))
@@ -132,7 +135,7 @@ impl<E> CQueue<E> {
             t_current: 0,
 
             t0: 0,
-            t1: size_buckets.as_nanos(),
+            t1: size_buckets.as_nanos() as Time,
 
             t_all,
 
@@ -142,7 +145,6 @@ impl<E> CQueue<E> {
         }
     }
 
-    ///
     /// Adds an event to the calenderqueue.
     ///
     /// Returns an event handle to cancel the event at will.
@@ -151,8 +153,7 @@ impl<E> CQueue<E> {
     ///
     /// This funtion panics if the timestamp violates the lower
     /// bound, defined by the timestamp of the last emitted event.
-    ///
-    pub fn add(&mut self, time: u128, event: E) -> EventHandle<E> {
+    pub fn add(&mut self, time: Time, event: E) -> EventHandle<E> {
         assert!(
             time >= self.t_current,
             "cannot add past event to calender queue",
@@ -214,44 +215,21 @@ impl<E> CQueue<E> {
         }
     }
 
-    ///
     /// Fetches the smalles event from the calender queue.
     ///
     /// # Panics
     ///
     /// This function assummes that the queue is not empty.
     /// If it is this function panics.
-    ///
-    pub fn fetch_next(&mut self) -> (E, Duration) {
+    pub fn fetch_next(&mut self) -> (E, u64) {
         assert!(!self.is_empty(), "Cannot fetch from empty queue");
 
         if let Some((event, time, _)) = self.zero_event_bucket.pop_front() {
             self.len -= 1;
-            return (event, Duration::from_nanos_u128(time));
+            return (event, time);
         }
 
-        // let mut num_skipped = 0;
         loop {
-            // We skipped alot head
-            // if num_skipped > self.buckets.len() {
-            //     let next_event = self
-            //         .buckets
-            //         .iter()
-            //         .map(|bucket| bucket.front_time())
-            //         .min()
-            //         .expect("must have at least one element");
-
-            //     let delay = next_event - self.t0;
-            //     let n = f64::floor(delay.as_secs_f64() / self.t.as_secs_f64()) as usize - 1;
-            //     let d = self.t.as_secs_f64() * n as f64;
-            //     let d = Duration::from_secs_f64(d);
-
-            //     self.head = (self.head + n) & self.n;
-            //     self.t0 += d;
-            //     self.t1 += d;
-            //     num_skipped = 0;
-            // }
-
             // Move until full bucket is found.
             while self.buckets[self.head].is_empty() {
                 self.head = (self.head + 1) % self.num_buckets;

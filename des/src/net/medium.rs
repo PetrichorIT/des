@@ -62,8 +62,15 @@ pub trait Medium: Any + Send + Sync {
     }
 
     /// Lower bound on `delay(src, dst, ..)` that cannot be affected by other traffic.
-    /// `None` (or zero) means "stateful or unknown": all members are kept in one LP. This
-    /// should be the default anwser.
+    /// Should be symmertic, so `lookahead(a, b) == lookahead(b, a)`.
+    ///
+    /// Returning `None` ensures that all members are in the same LP.
+    /// Returning `Some` declares this channel MPI ready:
+    /// - the bound holds for every callback and message size;
+    /// - no callback depends on state written by another node;
+    /// - nothing is scheduled or spawned on the channel node.
+    ///
+    /// The caller of this trait is responsible for the bound being correct.
     #[cfg(feature = "mpi")]
     fn lookahead(&self, src: &Endpoint, dst: &Endpoint) -> Option<Duration> {
         let _ = (src, dst);
