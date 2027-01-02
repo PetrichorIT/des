@@ -45,19 +45,24 @@ pub(super) type Views = HashMap<TypeId, AnyBox>;
 
 #[derive(Debug)]
 pub(super) struct View {
-    pub(super) owner: ObjUID,
     pub(super) link: Arc<BackLink>,
     pub(super) arc: AnyBox,
 }
 
 impl View {
+    /// The object UID
+    #[must_use]
+    pub(crate) fn uid(&self) -> Option<ObjUID> {
+        self.link.uid()
+    }
+
     /// The pointer for this view. `Q` is the type the view is filed under.
     pub(super) fn ptr<Q: ?Sized + Send + Sync + 'static>(
         &self,
-        node: &Arc<Node>,
+        _node: &Arc<Node>,
     ) -> Option<Ptr<Q>> {
         let obj = self.arc.downcast_ref::<Arc<Q>>()?.clone();
-        Some(Ptr::attached(node.clone(), self.link.clone(), obj))
+        Some(Ptr::new(self.link.clone(), obj))
     }
 }
 

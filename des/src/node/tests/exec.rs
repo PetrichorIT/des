@@ -295,7 +295,9 @@ fn me_spawn_ok() {
 #[serial]
 fn ptr_cycle_is_broken_by_sim_end() {
     let world = World::headless();
-    let n = Node::unnamed(&world);
+    let n = Node::new_in("root".into(), &world);
+    world.add(n.clone()); // to keep node alive
+
     let p = n.add(Svc {
         me: Me::new(),
         hits: AtomicUsize::new(0),
@@ -310,6 +312,7 @@ fn ptr_cycle_is_broken_by_sim_end() {
     n.drain();
     drop(p);
     drop(n);
+
     assert!(
         weak.upgrade().is_some(),
         "pinned: without sim_end the task keeps the object alive (leak)"

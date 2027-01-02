@@ -128,8 +128,6 @@ mod bqueue {
 
     #[cfg(test)]
     mod tests {
-        use std::sync::Arc;
-
         use crate::{
             node::Node,
             runtime::{NodeEvent, NodeEventKind},
@@ -142,7 +140,7 @@ mod bqueue {
         object!(IdObject);
 
         fn dummy(id: u32) -> NetEvent {
-            let node = Arc::<Node>::default();
+            let node = Node::test("Hello".into());
             node.add(IdObject(id));
             NetEvent::NodeEvent(NodeEvent {
                 node,

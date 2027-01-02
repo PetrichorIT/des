@@ -28,12 +28,17 @@ use std::{
     any::{Any, TypeId},
     collections::HashMap,
     fmt::{self, Debug},
-    sync::{Arc, Weak, atomic::AtomicU8},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, atomic::AtomicU8},
 };
 
 use des_sync_utils::RwLock;
+use rand::{RngCore, SeedableRng, rngs::StdRng};
 
-use crate::{ObjectPath, node::exec::Exec, world::World};
+use crate::{
+    ObjectPath,
+    node::exec::Exec,
+    world::{RngBox, World},
+};
 
 mod api;
 mod bundle;
@@ -196,7 +201,7 @@ struct Table {
 }
 
 /// The Node
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Node {
     id: NodeId,
 
@@ -205,6 +210,7 @@ pub struct Node {
     #[cfg(feature = "mpi")]
     next_event_seq: AtomicU32,
 
+    rng: RngBox,
     table: RwLock<Table>,
     world: Weak<World>,
     exec: Exec,
@@ -234,6 +240,7 @@ impl Node {
     pub fn new_in(path: ObjectPath, world: &Arc<World>) -> Arc<Self> {
         Arc::new(Self {
             id: world.next_node_id(),
+
             #[cfg(feature = "mpi")]
             lp_id: AtomicU32::new(0),
             #[cfg(feature = "mpi")]
@@ -242,7 +249,28 @@ impl Node {
                 path,
                 ..Default::default()
             }),
+            rng: RngBox(Mutex::new(Box::new(StdRng::seed_from_u64(
+                world.world_rng().next_u64(),
+            )))),
             world: Arc::downgrade(world),
+            exec: Exec::default(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test(path: ObjectPath) -> Arc<Self> {
+        Arc::new(Self {
+            id: 0,
+            #[cfg(feature = "mpi")]
+            lp_id: AtomicU32::new(0),
+            #[cfg(feature = "mpi")]
+            next_event_seq: AtomicU32::new(0),
+            table: RwLock::new(Table {
+                path,
+                ..Default::default()
+            }),
+            rng: RngBox(Mutex::new(Box::new(StdRng::seed_from_u64(0)))),
+            world: Weak::new(),
             exec: Exec::default(),
         })
     }
@@ -272,6 +300,11 @@ impl Node {
     #[must_use]
     pub fn member_count(&self) -> usize {
         self.table.read().members.len()
+    }
+
+    /// The node local RNG stream.
+    pub fn rng(&self) -> MutexGuard<'_, Box<dyn RngCore + Send>> {
+        self.rng.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A handle to the global scope of this simulation.
@@ -354,7 +387,7 @@ impl Node {
                 .views
                 .get(&TypeId::of::<U>())?
                 .iter()
-                .find(|v| v.owner == owner)?;
+                .find(|v| v.uid() == Some(owner))?;
             v.ptr(agg)
         })
     }

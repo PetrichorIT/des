@@ -20,7 +20,7 @@ use rand::{
 
 use crate::{
     Error, Failure,
-    node::{NodePtr, UnwindBehaviour},
+    node::{Node, NodePtr, UnwindBehaviour},
     runtime::WorldOptions,
     time::SimTime,
 };
@@ -86,7 +86,7 @@ impl fmt::Debug for World {
     }
 }
 
-pub(crate) struct RngBox(Mutex<Box<dyn RngCore + Send>>);
+pub(crate) struct RngBox(pub Mutex<Box<dyn RngCore + Send>>);
 
 impl fmt::Debug for RngBox {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -345,7 +345,11 @@ pub fn random<T>() -> T
 where
     StandardUniform: Distribution<T>,
 {
-    World::current().random::<T>()
+    if let Some(node) = Node::try_current() {
+        node.rng().random()
+    } else {
+        World::current().random::<T>()
+    }
 }
 
 impl World {
@@ -356,7 +360,7 @@ impl World {
     /// This function will panic if the RNG has not been initalized.
     /// This will be done once the `Runtime` was created.
     #[track_caller]
-    pub fn rng(&self) -> MutexGuard<'_, Box<dyn RngCore + Send>> {
+    pub fn world_rng(&self) -> MutexGuard<'_, Box<dyn RngCore + Send>> {
         self.rng.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -367,7 +371,7 @@ impl World {
     where
         StandardUniform: Distribution<T>,
     {
-        self.rng().random::<T>()
+        self.world_rng().random::<T>()
     }
 
     /// Generates a random instance of type T with a distribution
@@ -378,6 +382,6 @@ impl World {
     where
         D: Distribution<T>,
     {
-        self.rng().sample::<T, D>(distr)
+        self.world_rng().sample::<T, D>(distr)
     }
 }

@@ -51,7 +51,7 @@ impl Staged {
             ty: TypeId::of::<C>(),
             ty_name: type_name::<C>(),
         };
-        (staged, Ptr::unattached(link, obj))
+        (staged, Ptr::new(link, obj))
     }
 }
 
@@ -103,7 +103,6 @@ impl Node {
         // All user code (`views`) runs before the table lock is taken.
         let (staged, ptr) = Staged::new(value);
         self.attach_staged(once(staged));
-        ptr.bind(self.clone());
         ptr
     }
 
@@ -127,7 +126,6 @@ impl Node {
             let mut views = staged.views.lock().unwrap_or_else(PoisonError::into_inner);
             for (id, arc) in views.drain() {
                 table.views.entry(id).or_default().push(View {
-                    owner: uid,
                     link: staged.link.clone(),
                     arc,
                 });

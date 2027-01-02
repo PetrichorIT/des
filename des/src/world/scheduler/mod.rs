@@ -1,7 +1,7 @@
 use std::{
     fmt::Debug,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, LazyLock, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -18,6 +18,9 @@ pub type EventKey = SimTime;
 
 /// A scheduler for a discrete event simulation
 pub trait Scheduler: Send + Sync {
+    /// The simulation was started.
+    fn start(&self) {}
+
     /// Schedules an event with a given key.
     fn schedule(&self, key: EventKey, event: NetEvent);
 
@@ -62,7 +65,7 @@ pub struct RealTimeScheduler<Q> {
     queue: Mutex<Q>,
     injectors: Arc<AtomicUsize>,
     notify: Arc<Condvar>,
-    wall_start: Instant,
+    wall_start: LazyLock<Instant>,
     head_time_ns: AtomicU64,
     spin_threshold: Duration,
 }
@@ -135,7 +138,7 @@ impl<Q: PrioityQueue> RealTimeScheduler<Q> {
             queue: Mutex::new(queue),
             injectors: Arc::default(),
             notify: Arc::default(),
-            wall_start: Instant::now(),
+            wall_start: LazyLock::new(Instant::now),
             head_time_ns: AtomicU64::new(initial_head),
             spin_threshold: DEFAULT_SPIN_THRESHOLD,
         }
@@ -143,6 +146,14 @@ impl<Q: PrioityQueue> RealTimeScheduler<Q> {
 }
 
 impl<Q: PrioityQueue + Send> Scheduler for RealTimeScheduler<Q> {
+    fn start(&self) {
+        assert!(
+            LazyLock::get(&self.wall_start).is_none(),
+            "initalized to early"
+        );
+        LazyLock::force(&self.wall_start);
+    }
+
     fn schedule(&self, key: EventKey, event: NetEvent) {
         let mut queue = self.queue.lock().unwrap();
         let phead = queue.peek_time().unwrap_or(SimTime::MAX);
@@ -157,7 +168,7 @@ impl<Q: PrioityQueue + Send> Scheduler for RealTimeScheduler<Q> {
     fn injector(&self, world: &Arc<World>) -> Option<RealtimeInjector> {
         self.injectors.fetch_add(1, Ordering::Release);
         Some(RealtimeInjector {
-            wall_start: self.wall_start,
+            wall_start: *self.wall_start,
             world: world.clone(),
             injectors_ref: self.injectors.clone(),
             condvar: self.notify.clone(),
@@ -181,7 +192,7 @@ impl<Q: PrioityQueue + Send> Scheduler for RealTimeScheduler<Q> {
 
             self.head_time_ns.store(next_time.0, Ordering::Release);
 
-            let target_wall = self.wall_start + next_time.as_duration();
+            let target_wall = *self.wall_start + next_time.as_duration();
             let now = Instant::now();
 
             // (A) Event is due

@@ -173,6 +173,7 @@ impl Sim {
 
         // (1) Start profiler
         self.profiler.start();
+        self.world.sched.start();
 
         // (2) sim-starting on application object
         self.at_sim_start()?;

@@ -2,7 +2,7 @@ use std::{
     any::TypeId,
     fmt,
     ops::Deref,
-    sync::{Arc, OnceLock, PoisonError, Weak},
+    sync::{Arc, PoisonError, Weak},
 };
 
 use crate::node::Object;
@@ -14,46 +14,26 @@ use super::{BackLink, Node, ObjUID};
 /// A `Ptr` from a [`Bundle`](super::Bundle) has no node until the bundle is
 /// attached. It picks the node up on first use and keeps it alive from then on.
 pub struct Ptr<T: ?Sized> {
-    node: OnceLock<Arc<Node>>,
     link: Arc<BackLink>,
     view: Arc<T>,
 }
 
 impl<T: ?Sized> Ptr<T> {
-    pub(super) fn attached(node: Arc<Node>, link: Arc<BackLink>, view: Arc<T>) -> Self {
-        Ptr {
-            node: OnceLock::from(node),
-            link,
-            view,
-        }
-    }
-
-    pub(super) fn unattached(link: Arc<BackLink>, view: Arc<T>) -> Self {
-        Ptr {
-            node: OnceLock::new(),
-            link,
-            view,
-        }
-    }
-
-    pub(super) fn bind(&self, node: Arc<Node>) {
-        self.node.set(node).expect("cannot bind a ptr twice");
+    pub(super) fn new(link: Arc<BackLink>, view: Arc<T>) -> Self {
+        Ptr { link, view }
     }
 
     /// The node, for every operation that needs one.
     // TODO: reconsider buffering node operations until attach (claude/TODO.md).
     #[track_caller]
-    pub(super) fn home(&self) -> &Arc<Node> {
-        if let Some(node) = self.node.get() {
-            return node;
-        }
+    pub(super) fn home(&self) -> Arc<Node> {
         let Some(home) = self.link.home.get() else {
             panic!("the object is not attached to a node yet");
         };
         let Some(node) = home.node.upgrade() else {
             panic!("the object's node is gone");
         };
-        self.node.get_or_init(|| node)
+        node
     }
 
     /// The node this object is attached to.
@@ -109,7 +89,7 @@ impl<T: ?Sized> Ptr<T> {
             // The bundle may have been attached while we waited.
             if self.link.home.get().is_none() {
                 let obj = views.get(&TypeId::of::<Q>())?.downcast_ref::<Arc<Q>>()?;
-                return Some(Ptr::unattached(self.link.clone(), obj.clone()));
+                return Some(Ptr::new(self.link.clone(), obj.clone()));
             }
         }
         self.home().find(self.uid())
@@ -157,7 +137,6 @@ impl<T: ?Sized> Ptr<T> {
 impl<T: ?Sized> Clone for Ptr<T> {
     fn clone(&self) -> Self {
         Ptr {
-            node: self.node.clone(),
             link: self.link.clone(),
             view: self.view.clone(),
         }
@@ -220,9 +199,6 @@ impl<T: ?Sized> WeakPtr<T> {
     #[must_use]
     pub fn upgrade(&self) -> Option<Ptr<T>> {
         let obj = self.obj.upgrade()?;
-        match self.link.home.get() {
-            Some(home) => Some(Ptr::attached(home.node.upgrade()?, self.link.clone(), obj)),
-            None => Some(Ptr::unattached(self.link.clone(), obj)),
-        }
+        Some(Ptr::new(self.link.clone(), obj))
     }
 }
