@@ -1,8 +1,8 @@
 use std::{
     fmt::Debug,
     sync::{
-        Arc, Condvar, LazyLock, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, Condvar, LazyLock, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -26,7 +26,7 @@ pub trait Scheduler: Send + Sync {
 
     /// Retrieves the next event that shall be executed. The event execution begins
     /// immediatly after this function returns.
-    fn next_event(&self) -> Option<(EventKey, NetEvent)>;
+    fn next_event(&self, bound: SimTime) -> Option<(EventKey, NetEvent)>;
 
     /// Provides an external event injector if allowed.
     fn injector(&self, _world: &Arc<World>) -> Option<RealtimeInjector> {
@@ -54,7 +54,7 @@ impl<Q: PrioityQueue + Send> Scheduler for StandardScheduler<Q> {
         self.queue.lock().unwrap().push(key, event);
     }
 
-    fn next_event(&self) -> Option<(EventKey, NetEvent)> {
+    fn next_event(&self, _bound: SimTime) -> Option<(EventKey, NetEvent)> {
         self.queue.lock().unwrap().pop()
     }
 }
@@ -62,21 +62,48 @@ impl<Q: PrioityQueue + Send> Scheduler for StandardScheduler<Q> {
 /// A realtime scheduler
 #[derive(Debug)]
 pub struct RealTimeScheduler<Q> {
-    queue: Mutex<Q>,
-    injectors: Arc<AtomicUsize>,
-    notify: Arc<Condvar>,
-    wall_start: LazyLock<Instant>,
-    head_time_ns: AtomicU64,
+    shared: Arc<Shared<Q>>,
     spin_threshold: Duration,
+}
+
+struct Shared<Q> {
+    state: Mutex<State<Q>>,
+    notify: Condvar,
+    wall_start: LazyLock<Instant>,
+    /// Mirror of the queue head, read without the lock while spinning.
+    /// Only written while `state` is locked.
+    head_time_ns: AtomicU64,
+}
+
+#[derive(Debug)]
+struct State<Q> {
+    queue: Q,
+    /// Number of living injectors
+    injectors: usize,
+    /// Time of the last event handed out by `next_event`
+    last_popped: SimTime,
+    /// Limit of the current run, `SimTime::MAX` until the first `next_event`
+    max_time: SimTime,
+    started: bool,
+    closed: bool,
+}
+
+trait Inject: Debug + Send + Sync {
+    fn inject(&self, builder: &mut dyn FnMut(SimTime) -> NetEvent) -> Result<SimTime, InjectError>;
+    fn attach(&self);
+    fn detach(&self);
+}
+
+#[derive(Debug, Clone, Copy)]
+enum InjectError {
+    Closed,
 }
 
 /// A handle to inject externally produced events
 #[derive(Debug)]
 pub struct RealtimeInjector {
     world: Arc<World>,
-    wall_start: Instant,
-    injectors_ref: Arc<AtomicUsize>,
-    condvar: Arc<Condvar>,
+    shared: Arc<dyn Inject>,
 }
 
 impl RealtimeInjector {
@@ -88,143 +115,208 @@ impl RealtimeInjector {
 
     /// Schedules an externally sourced event.
     #[allow(clippy::must_use_candidate)]
-    pub fn schedule_external(&self, event: NetEvent) -> SimTime {
+    pub fn schedule_external(&self, event: NetEvent) -> Option<SimTime> {
         self.schedule_external_with(|_| event)
     }
 
     /// Schedules an externally sourced event with a timestamp.
     #[allow(clippy::must_use_candidate)]
-    pub fn schedule_external_with(&self, builder: impl FnOnce(SimTime) -> NetEvent) -> SimTime {
-        #[allow(clippy::cast_possible_truncation)]
-        let wall_elapsed_ns = self
-            .wall_start
-            .elapsed()
-            .as_nanos()
-            .min(u128::from(u64::MAX)) as u64;
-        // Clamp to >= now + 1ns so straggler external inputs never land in the past.
-        let timestamp = SimTime(wall_elapsed_ns.max(self.world.now().0.saturating_add(1)));
-        let event = builder(timestamp);
-        self.world.schedule_event(event, timestamp);
-        timestamp
+    pub fn schedule_external_with(
+        &self,
+        builder: impl FnOnce(SimTime) -> NetEvent,
+    ) -> Option<SimTime> {
+        let mut builder = Some(builder);
+        self.shared
+            .inject(&mut |time| (builder.take().expect("called once"))(time))
+            .ok()
     }
 }
 
 impl Clone for RealtimeInjector {
     fn clone(&self) -> Self {
-        self.injectors_ref.fetch_add(1, Ordering::Release);
+        self.shared.attach();
         Self {
             world: self.world.clone(),
-            wall_start: self.wall_start,
-            condvar: self.condvar.clone(),
-            injectors_ref: self.injectors_ref.clone(),
+            shared: self.shared.clone(),
         }
     }
 }
 
 impl Drop for RealtimeInjector {
     fn drop(&mut self) {
-        self.injectors_ref.fetch_sub(1, Ordering::Release);
-        self.condvar.notify_one();
+        self.shared.detach();
     }
 }
 
 const DEFAULT_SPIN_THRESHOLD: Duration = Duration::from_micros(200);
 
-impl<Q: PrioityQueue> RealTimeScheduler<Q> {
-    /// Creates a new realtime scheduler.
-    pub fn new(queue: Q) -> Self {
-        let initial_head = queue.peek_time().map_or(u64::MAX, |t| t.0);
-        Self {
-            queue: Mutex::new(queue),
-            injectors: Arc::default(),
-            notify: Arc::default(),
-            wall_start: LazyLock::new(Instant::now),
-            head_time_ns: AtomicU64::new(initial_head),
-            spin_threshold: DEFAULT_SPIN_THRESHOLD,
-        }
-    }
-}
-
-impl<Q: PrioityQueue + Send> Scheduler for RealTimeScheduler<Q> {
-    fn start(&self) {
-        assert!(
-            LazyLock::get(&self.wall_start).is_none(),
-            "initalized to early"
-        );
-        LazyLock::force(&self.wall_start);
-    }
-
-    fn schedule(&self, key: EventKey, event: NetEvent) {
-        let mut queue = self.queue.lock().unwrap();
-        let phead = queue.peek_time().unwrap_or(SimTime::MAX);
-
-        queue.push(key, event);
+impl<Q: PrioityQueue> Shared<Q> {
+    fn push(&self, state: &mut State<Q>, key: EventKey, event: NetEvent) {
+        let phead = state.queue.peek_time().unwrap_or(SimTime::MAX);
+        state.queue.push(key, event);
         if key < phead {
             self.head_time_ns.store(key.0, Ordering::Release);
             self.notify.notify_one();
         }
     }
 
+    fn start(&self, state: &mut State<Q>) {
+        LazyLock::force(&self.wall_start);
+        state.started = true;
+    }
+}
+
+impl<Q> Debug for Shared<Q> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared").finish_non_exhaustive()
+    }
+}
+
+impl<Q: PrioityQueue + Send> Inject for Shared<Q> {
+    fn inject(&self, builder: &mut dyn FnMut(SimTime) -> NetEvent) -> Result<SimTime, InjectError> {
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            return Err(InjectError::Closed);
+        }
+
+        // Wall time counts from the start of the run.
+        let elapsed_ns = if state.started {
+            #[allow(clippy::cast_possible_truncation)]
+            let ns = self
+                .wall_start
+                .elapsed()
+                .as_nanos()
+                .min(u128::from(u64::MAX)) as u64;
+            ns
+        } else {
+            0
+        };
+        // Never before an event that has already been handed out.
+        let time = SimTime(elapsed_ns).max(state.last_popped);
+        if time > state.max_time {
+            return Err(InjectError::Closed);
+        }
+
+        // Bypasses `World::schedule_event`: stamping and insertion must happen
+        // under one lock. With `mpi`, the `EventKey` has to be computed here.
+        let event = builder(time);
+        self.push(&mut state, time, event);
+        Ok(time)
+    }
+
+    fn attach(&self) {
+        self.state.lock().unwrap().injectors += 1;
+    }
+
+    fn detach(&self) {
+        // Runs in `Drop`, so a poisoned lock must not panic again.
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.injectors -= 1;
+        self.notify.notify_one();
+    }
+}
+
+impl<Q: PrioityQueue> RealTimeScheduler<Q> {
+    /// Creates a new realtime scheduler.
+    pub fn new(queue: Q) -> Self {
+        let initial_head = queue.peek_time().map_or(u64::MAX, |t| t.0);
+        Self {
+            shared: Arc::new(Shared {
+                state: Mutex::new(State {
+                    queue,
+                    injectors: 0,
+                    last_popped: SimTime(0),
+                    max_time: SimTime::MAX,
+                    started: false,
+                    closed: false,
+                }),
+                notify: Condvar::new(),
+                wall_start: LazyLock::new(Instant::now),
+                head_time_ns: AtomicU64::new(initial_head),
+            }),
+            spin_threshold: DEFAULT_SPIN_THRESHOLD,
+        }
+    }
+}
+
+impl<Q: PrioityQueue + Send + 'static> Scheduler for RealTimeScheduler<Q> {
+    fn schedule(&self, key: EventKey, event: NetEvent) {
+        let mut state = self.shared.state.lock().unwrap();
+        self.shared.push(&mut state, key, event);
+    }
+
+    fn start(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        self.shared.start(&mut state);
+    }
+
     fn injector(&self, world: &Arc<World>) -> Option<RealtimeInjector> {
-        self.injectors.fetch_add(1, Ordering::Release);
+        self.shared.attach();
         Some(RealtimeInjector {
-            wall_start: *self.wall_start,
             world: world.clone(),
-            injectors_ref: self.injectors.clone(),
-            condvar: self.notify.clone(),
+            shared: self.shared.clone(),
         })
     }
 
-    fn next_event(&self) -> Option<(EventKey, NetEvent)> {
-        let mut queue = self.queue.lock().unwrap();
+    fn next_event(&self, max_time: SimTime) -> Option<(EventKey, NetEvent)> {
+        let shared = &*self.shared;
+        let mut state = shared.state.lock().unwrap();
+        shared.start(&mut state);
+        state.max_time = max_time;
 
         loop {
-            let Some(next_time) = queue.peek_time() else {
-                if self.injectors.load(Ordering::Acquire) == 0 {
-                    return None;
-                }
+            let head = state.queue.peek_time();
+            shared
+                .head_time_ns
+                .store(head.map_or(u64::MAX, |t| t.0), Ordering::Release);
 
-                // Queue is currently empty; park until an external thread schedules an event.
-                self.head_time_ns.store(u64::MAX, Ordering::Release);
-                queue = self.notify.wait(queue).unwrap();
-                continue;
-            };
-
-            self.head_time_ns.store(next_time.0, Ordering::Release);
-
-            let target_wall = *self.wall_start + next_time.as_duration();
-            let now = Instant::now();
-
-            // (A) Event is due
-            if now >= target_wall {
-                let ev = queue.pop();
-                let new_head = queue.peek_time().unwrap_or(SimTime::MAX);
-                self.head_time_ns.store(new_head.0, Ordering::Release);
-                return ev;
+            let runnable = head.filter(|t| *t <= max_time);
+            if runnable.is_none() && state.injectors == 0 {
+                state.closed = true;
+                return None;
             }
 
-            // (B) Event is not due, spin/yield until it is, or a new external schedule happens
-            let remaining = target_wall - now;
+            // Wait for the next event, or else for the end of the run, in case
+            // an injector still adds an event before that.
+            let wake_time = runnable.unwrap_or(max_time);
+            let target = wake_time.as_duration();
+            let elapsed = shared.wall_start.elapsed();
+
+            // (A) Due
+            if elapsed >= target {
+                if runnable.is_none() {
+                    state.closed = true;
+                    return None;
+                }
+                let (key, event) = state.queue.pop()?;
+                state.last_popped = key;
+                let new_head = state.queue.peek_time().map_or(u64::MAX, |t| t.0);
+                shared.head_time_ns.store(new_head, Ordering::Release);
+                return Some((key, event));
+            }
+
+            // (B) Not due: sleep or spin until it is, or until something changes
+            let remaining = target - elapsed;
 
             // (B.1) Yield
             if remaining > self.spin_threshold {
                 #[allow(clippy::unchecked_time_subtraction)] // is actually checked
                 let sleep_duration = remaining - self.spin_threshold;
-                let (guard, _) = self.notify.wait_timeout(queue, sleep_duration).unwrap();
-                queue = guard;
+                let (guard, _) = shared.notify.wait_timeout(state, sleep_duration).unwrap();
+                state = guard;
                 continue;
             }
 
             // (B.2) Spin
-            drop(queue);
-            while Instant::now() < target_wall {
-                if self.head_time_ns.load(Ordering::Acquire) < next_time.0 {
+            drop(state);
+            while shared.wall_start.elapsed() < target {
+                if shared.head_time_ns.load(Ordering::Acquire) < wake_time.0 {
                     break;
                 }
                 std::hint::spin_loop();
             }
 
-            queue = self.queue.lock().unwrap();
+            state = shared.state.lock().unwrap();
         }
     }
 }
@@ -237,7 +329,7 @@ impl Scheduler for NoSchedAllowScheduler {
         panic!("cannot schedule events in headless mode: {key} {event:?}")
     }
 
-    fn next_event(&self) -> Option<(EventKey, NetEvent)> {
+    fn next_event(&self, _bound: SimTime) -> Option<(EventKey, NetEvent)> {
         None
     }
 }

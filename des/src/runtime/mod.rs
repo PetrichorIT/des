@@ -23,12 +23,14 @@ mod events;
 mod limit;
 mod options;
 mod result;
+mod signature;
 
 pub mod handlers;
 
 pub use self::builder::*;
 pub use self::events::*;
 pub use self::options::*;
+pub use self::signature::*;
 
 pub(crate) const FT_CQUEUE: bool = cfg!(feature = "cqueue");
 
@@ -49,6 +51,7 @@ pub(crate) const SYM_CROSSMARK: char = '\u{02df}';
 pub struct Sim {
     /// The profiler for the simulation.
     pub profiler: Profiler<NetEvent>,
+    recorder: Option<SignatureRecorder>,
     world: WorldEnterGuard,
     param: RunParameters,
     options: RunOptions,
@@ -277,11 +280,20 @@ impl Sim {
             time: self.sim_time(),
             app: self,
             error,
+            signature: None,
         };
         result.app.profiler.finish(result.app.param.itr);
 
+        let mut nodes = result.app.world.nodes();
+        nodes.sort_by_key(|n| n.id());
+        result.signature = result
+            .app
+            .recorder
+            .take()
+            .map(|r| r.finish(nodes.iter().map(|n| (n.id(), n.rng().next_u64()))));
+
         let mut fes = &result.app.world.sched;
-        while let Some(event_frame) = fes.next_event() {
+        while let Some(event_frame) = fes.next_event(result.app.options.limit.sim_time_bound()) {
             result
                 .app
                 .profiler
@@ -336,7 +348,11 @@ impl Sim {
     /// event exists in the future event set.
     #[allow(clippy::should_implement_trait)]
     fn dispatch_event(&mut self) -> Result<bool, Failure> {
-        let Some((time, event)) = self.world.sched.next_event() else {
+        let Some((time, event)) = self
+            .world
+            .sched
+            .next_event(self.options.limit.sim_time_bound())
+        else {
             return Ok(true);
         };
 
@@ -347,9 +363,22 @@ impl Sim {
 
         self.param.itr += 1;
 
+        if let Some(recorder) = self.recorder.as_mut() {
+            let (node, object, kind) = match &event {
+                NetEvent::HandlerActivationEvent(e) => (e.node.id(), Some(e.handler.uid().seq), 0),
+                NetEvent::NodeEvent(e) => (e.node.id(), None, 1), // plus the NodeEventKind
+            };
+
+            recorder.event(time.0, node, object, kind);
+        }
+
         // Let this be the only position where SimTime is changed
         self.world.advance_time(time);
         event.handle(self)?;
+
+        if let Some(recorder) = self.recorder.as_mut() {
+            recorder.event_done();
+        }
 
         Ok(false)
     }

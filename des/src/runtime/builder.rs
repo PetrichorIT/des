@@ -26,7 +26,8 @@ use crate::{
     net::{Channel, medium::Medium},
     node::{Bundle, Node, NodePtr, Object, Ptr},
     runtime::{
-        RunOptions, RunParameters, State, bench::Profiler, limit::RuntimeLimit, options::SimOptions,
+        RunOptions, RunParameters, Signature, SignatureKind, SignatureRecorder, State,
+        bench::Profiler, limit::RuntimeLimit, options::SimOptions,
     },
     time::SimTime,
     world::{World, WorldEnterGuard},
@@ -59,6 +60,18 @@ impl SimBuilder {
             options: options.ro,
             world,
         }
+    }
+
+    /// Captures a signature of the following kind
+    pub fn capture(mut self, sig: SignatureKind) -> Self {
+        self.options.capture_sig = sig;
+        self
+    }
+
+    /// Compares the run agains this existing signature.
+    pub fn expect(mut self, sig: Signature) -> Self {
+        self.options.expected_sig = Some(sig);
+        self
     }
 
     /// Suppressed runtime messages from the simulation framework.
@@ -97,6 +110,10 @@ impl SimBuilder {
                 event_id: 0,
                 itr: 0,
             },
+            recorder: SignatureRecorder::new(
+                self.options.capture_sig,
+                self.options.expected_sig.clone(),
+            ),
             options: self.options,
             profiler: Profiler::default(),
         }

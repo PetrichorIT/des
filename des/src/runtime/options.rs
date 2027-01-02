@@ -1,6 +1,11 @@
 use std::{fmt::Debug, path::PathBuf};
 
-use crate::{node::UnwindBehaviour, runtime::limit::RuntimeLimit, time::SimTime, world::Scheduler};
+use crate::{
+    node::UnwindBehaviour,
+    runtime::{Signature, SignatureKind, limit::RuntimeLimit},
+    time::SimTime,
+    world::Scheduler,
+};
 
 /// Runtime configuration options for the simulation.
 #[derive(Default)]
@@ -14,6 +19,8 @@ pub struct SimOptions {
 pub(crate) struct RunOptions {
     pub(crate) limit: RuntimeLimit,
     pub(crate) quiet: bool,
+    pub(crate) capture_sig: SignatureKind,
+    pub(crate) expected_sig: Option<Signature>,
 }
 
 #[derive(Default)]
@@ -26,6 +33,18 @@ pub(crate) struct WorldOptions {
 }
 
 impl SimOptions {
+    /// Captures a signature of the following kind
+    pub fn capture(mut self, sig: SignatureKind) -> Self {
+        self.ro.capture_sig = sig;
+        self
+    }
+
+    /// Compares the run agains this existing signature.
+    pub fn expect(mut self, sig: Signature) -> Self {
+        self.ro.expected_sig = Some(sig);
+        self
+    }
+
     /// Suppressed runtime messages from the simulation framework.
     pub fn quiet(mut self) -> Self {
         self.ro.quiet = true;

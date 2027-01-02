@@ -1,4 +1,4 @@
-use crate::{Failure, Sim, time::SimTime};
+use crate::{Failure, Sim, runtime::Signature, time::SimTime};
 
 /// The result of a simulation run.
 #[derive(Debug)]
@@ -10,6 +10,8 @@ pub struct RuntimeResult {
     pub time: SimTime,
     /// Errors which may occur during simulation.
     pub error: Option<Failure>,
+    /// A runtime signature
+    pub signature: Option<Signature>,
 }
 
 impl RuntimeResult {
@@ -18,6 +20,7 @@ impl RuntimeResult {
             time: runtime.sim_time(),
             app: runtime,
             error,
+            signature: None,
         }
     }
 
