@@ -19,24 +19,17 @@
 //! 5. Use interior mutability (atomics, `Mutex`) for mutable state.
 //!
 
-#[cfg(feature = "cqueue")]
-use std::time::Duration;
-use std::{
-    fmt,
-    ops::Deref,
-    sync::{Arc, PoisonError},
-};
-
-use des_cqueue::CQueue;
-use rand::SeedableRng;
+use std::{fmt, ops::Deref, sync::Arc};
 
 use crate::{
     ObjectPath, Sim,
     net::{Channel, medium::Medium},
-    node::{Node, NodePtr, Object, Ptr, UnwindBehaviour},
-    runtime::{RunParameters, State, bench::Profiler, limit::RuntimeLimit},
+    node::{Bundle, Node, NodePtr, Object, Ptr},
+    runtime::{
+        RunOptions, RunParameters, State, bench::Profiler, limit::RuntimeLimit, options::SimOptions,
+    },
     time::SimTime,
-    world::{Scheduler, StandardScheduler, World, WorldEnterGuard},
+    world::{World, WorldEnterGuard},
 };
 
 /// A builder wrapping a `Sim` object.
@@ -47,88 +40,49 @@ use crate::{
 /// ```
 #[must_use]
 pub struct SimBuilder {
-    quiet: bool,
-    limit: RuntimeLimit,
-    start_time: SimTime,
-
-    #[cfg(feature = "cqueue")]
-    pub(crate) cqueue_num_buckets: usize,
-    #[cfg(feature = "cqueue")]
-    pub(crate) cqueue_bucket_timespan: Duration,
-
+    options: RunOptions,
     world: WorldEnterGuard,
 }
 
 impl Default for SimBuilder {
     fn default() -> Self {
-        Self::new()
+        Self::new(SimOptions::default())
     }
 }
 
 impl SimBuilder {
     /// Creates a new simulation builder with the given application.
-    pub fn new() -> Self {
-        let world = Arc::new(World::default()).enter_guard();
+    pub fn new(options: SimOptions) -> Self {
+        let world = Arc::new(World::new(options.wo)).enter_guard();
 
         SimBuilder {
-            quiet: false,
-            limit: RuntimeLimit::None,
-            start_time: SimTime::ZERO,
-
-            #[cfg(feature = "cqueue")]
-            cqueue_num_buckets: 1028,
-            #[cfg(feature = "cqueue")]
-            cqueue_bucket_timespan: Duration::from_secs_f64(0.0025),
-
+            options: options.ro,
             world,
         }
     }
 
-    /// Sets the seed for the random number generator.
-    pub fn seeded(self, seed: u64) -> Self {
-        self.world
-            .set_rng(Box::new(rand::rngs::StdRng::seed_from_u64(seed)));
-        self
-    }
-
-    /// Sets the cqueue options if this runtime uses a cqueue.
-    /// NOP otherwise.
-    #[cfg(feature = "cqueue")]
-    pub fn cqueue_options(mut self, n: usize, t: Duration) -> Self {
-        self.cqueue_num_buckets = n;
-        self.cqueue_bucket_timespan = t;
-
-        self
-    }
-
     /// Suppressed runtime messages from the simulation framework.
     pub fn quiet(mut self) -> Self {
-        self.quiet = true;
-        self
-    }
-
-    /// Changes the maximum iteration number of a runtime.
-    pub fn start_time(mut self, time: SimTime) -> Self {
-        self.start_time = time;
+        self.options.quiet = true;
         self
     }
 
     /// Changes the maximum iteration number of a runtime.
     pub fn max_itr(mut self, max_itr: usize) -> Self {
-        self.limit.add(RuntimeLimit::EventCount(max_itr));
+        self.options.limit.add(RuntimeLimit::EventCount(max_itr));
         self
     }
 
     /// Changes the maximum time of the runtime (default: inf).
     pub fn max_time(mut self, max_time: SimTime) -> Self {
-        self.limit.add(RuntimeLimit::SimTime(max_time));
+        self.options.limit.add(RuntimeLimit::SimTime(max_time));
         self
     }
 
     /// Sets a custom limit to the end of the runtime, overwriting
     /// all `max_itr` and `max_time` options.
     pub fn limit(mut self, limit: RuntimeLimit) -> Self {
-        self.limit.add(limit);
+        self.options.limit.add(limit);
         self
     }
 
@@ -136,46 +90,18 @@ impl SimBuilder {
     #[must_use]
     #[allow(clippy::missing_panics_doc)]
     pub fn build(self) -> Sim {
-        Self::build_with(
-            self,
-            StandardScheduler::new(CQueue::new(1024, Duration::from_secs_f64(0.0025))),
-        )
-    }
-
-    /// Builds the simulation with the given application.
-    #[must_use]
-    #[allow(clippy::missing_panics_doc)]
-    pub fn build_with(self, sched: impl Scheduler + 'static) -> Sim {
-        assert!(
-            self.world.sched.set(Box::new(sched)).is_ok(),
-            "world.sched set before it should be set"
-        );
-        for (time, event) in self
-            .world
-            .initial_event_queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain(..)
-        {
-            self.world.schedule_event(event, time);
-        }
-
-        self.world.advance_time(self.start_time);
         Sim {
             world: self.world,
             param: RunParameters {
                 state: State::Ready,
-                limit: self.limit,
                 event_id: 0,
                 itr: 0,
-                quiet: self.quiet,
             },
+            options: self.options,
             profiler: Profiler::default(),
         }
     }
-}
 
-impl SimBuilder {
     /// Retrieves the globals for the simulation.
     #[must_use]
     pub fn world(&self) -> Arc<World> {
@@ -185,23 +111,6 @@ impl SimBuilder {
     /// Retrieves a node.
     pub fn get(&self, path: impl AsRef<str>) -> Option<NodePtr> {
         self.world.get(path.as_ref())
-    }
-
-    /// Sets the default unwind behavior for the simulation.
-    ///
-    /// Note that this will only affect calls of `node` after
-    /// this function was called.
-    pub fn with_default_unwind_behavior(mut self, behavior: UnwindBehaviour) -> Self {
-        self.set_default_unwind_behavior(behavior);
-        self
-    }
-
-    /// Sets the default processing stack for the simulation.
-    ///
-    /// Note that this will only affect calls of `node` after
-    /// this function was called.
-    pub fn set_default_unwind_behavior(&mut self, behavior: UnwindBehaviour) {
-        self.world.set_default_unwind_behavior(behavior);
     }
 
     /// XNODE
@@ -287,15 +196,9 @@ impl NodeBuilder {
         self
     }
 
-    /// Attaches a handler
-    #[allow(
-        clippy::needless_pass_by_value,
-        clippy::return_self_not_must_use,
-        clippy::must_use_candidate
-    )]
-    pub fn attach_ptr<U>(self, object: &Ptr<U>) -> Self {
-        self.node.merge(&object.node());
-        self
+    /// Attaches all objects of a bundle to the node that is being built.
+    pub fn attach_bundle(&mut self, bundle: Bundle) {
+        self.node.attach_bundle(bundle);
     }
 
     /// Attaches a non-handler

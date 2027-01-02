@@ -6,9 +6,10 @@ use std::{
     ops::Deref,
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak,
+        Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak,
         atomic::{AtomicU32, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use rand::{
@@ -20,7 +21,7 @@ use rand::{
 use crate::{
     Error, Failure,
     node::{NodePtr, UnwindBehaviour},
-    runtime::NetEvent,
+    runtime::WorldOptions,
     time::SimTime,
 };
 
@@ -34,22 +35,47 @@ pub use self::exec::{fail, report};
 pub use self::scheduler::*;
 
 /// The shared global state of the world
-#[derive(Default)]
 pub struct World {
     nodes: Mutex<Vec<NodePtr>>,
     node_id: AtomicU32,
 
-    dir: Mutex<Option<PathBuf>>,
-    default_unwind_behaviour: Mutex<UnwindBehaviour>,
+    #[allow(unused)]
+    wkdir: Option<PathBuf>,
+    default_unwind_behaviour: UnwindBehaviour,
 
-    pub(crate) t_now: AtomicU64,
-    pub(crate) rng: RngBox,
-    // pub(crate) exec: EventExecutionContext,
     pub(crate) errors: Mutex<Vec<Error>>,
     pub(crate) failure: Mutex<Option<Failure>>,
 
-    pub(crate) sched: OnceLock<Box<dyn Scheduler>>,
-    pub(crate) initial_event_queue: Mutex<Vec<(SimTime, NetEvent)>>,
+    pub(crate) t_now: AtomicU64,
+    pub(crate) rng: RngBox,
+    pub(crate) sched: Box<dyn Scheduler>,
+}
+
+impl World {
+    pub(crate) fn new(opts: WorldOptions) -> Self {
+        let sched = opts
+            .scheduler
+            .unwrap_or(Box::new(StandardScheduler::new(CQueue::new(
+                1024,
+                Duration::from_secs_f64(0.0025),
+            ))));
+        let rng = Box::new(StdRng::seed_from_u64(opts.seed));
+
+        Self {
+            nodes: Mutex::default(),
+            node_id: AtomicU32::default(),
+
+            wkdir: opts.wkdir,
+            default_unwind_behaviour: opts.default_unwind_behaviour,
+
+            errors: Mutex::default(),
+            failure: Mutex::default(),
+
+            t_now: AtomicU64::new(opts.start_time.0),
+            rng: RngBox(Mutex::new(rng)),
+            sched,
+        }
+    }
 }
 
 impl fmt::Debug for World {
@@ -61,12 +87,6 @@ impl fmt::Debug for World {
 }
 
 pub(crate) struct RngBox(Mutex<Box<dyn RngCore + Send>>);
-
-impl Default for RngBox {
-    fn default() -> Self {
-        Self(Mutex::new(Box::new(StdRng::seed_from_u64(rand::random()))))
-    }
-}
 
 impl fmt::Debug for RngBox {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -216,13 +236,16 @@ impl World {
 
     /// Returns a realtime event injector
     pub fn sched_injector(self: &Arc<World>) -> Option<RealtimeInjector> {
-        self.sched.get()?.injector(self)
+        self.sched.injector(self)
     }
 
     /// A headless world, that occupies the current world slote
     #[cfg(test)]
     pub(crate) fn headless() -> WorldEnterGuard {
-        let world = Arc::new(World::default());
+        let world = Arc::new(World::new(WorldOptions {
+            scheduler: Some(Box::new(NoSchedAllowScheduler)),
+            ..Default::default()
+        }));
         world.enter_guard()
     }
 
@@ -246,19 +269,8 @@ impl World {
         self.node_id.fetch_add(1, Ordering::SeqCst)
     }
 
-    pub(crate) fn set_output_dir(&self, dir: PathBuf) {
-        *self.dir.lock().unwrap_or_else(PoisonError::into_inner) = Some(dir);
-    }
-
     pub(crate) fn default_unwind_behavior(&self) -> UnwindBehaviour {
-        *self.default_unwind_behaviour.lock().unwrap()
-    }
-
-    pub(crate) fn set_default_unwind_behavior(&self, bh: UnwindBehaviour) {
-        *self
-            .default_unwind_behaviour
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = bh;
+        self.default_unwind_behaviour
     }
 
     /// Registers a new node with the global registry.
@@ -321,8 +333,8 @@ impl World {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-        *self.dir.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.node_id.store(0, Ordering::SeqCst);
+        // TODO: fix
     }
 }
 
@@ -337,10 +349,6 @@ where
 }
 
 impl World {
-    pub(crate) fn set_rng(&self, rng: Box<dyn RngCore + Send>) {
-        *self.rng.0.lock().unwrap_or_else(PoisonError::into_inner) = rng;
-    }
-
     /// Returns a reference to a given rng.
     ///
     /// # Panics

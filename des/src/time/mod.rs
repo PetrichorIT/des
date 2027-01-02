@@ -51,7 +51,7 @@ pub use interval::*;
 use crate::world::World;
 
 /// A specific point of time in the simulation, nanosecond percision.
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct SimTime(pub(crate) u64);
 

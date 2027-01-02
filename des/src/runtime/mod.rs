@@ -14,7 +14,6 @@ use std::{
     mem,
     ops::Deref,
     panic::{PanicHookInfo, set_hook, take_hook},
-    path::PathBuf,
     sync::Arc,
 };
 
@@ -22,12 +21,14 @@ mod bench;
 mod builder;
 mod events;
 mod limit;
+mod options;
 mod result;
 
 pub mod handlers;
 
 pub use self::builder::*;
 pub use self::events::*;
+pub use self::options::*;
 
 pub(crate) const FT_CQUEUE: bool = cfg!(feature = "cqueue");
 
@@ -50,26 +51,13 @@ pub struct Sim {
     pub profiler: Profiler<NetEvent>,
     world: WorldEnterGuard,
     param: RunParameters,
+    options: RunOptions,
 }
 
 struct RunParameters {
     state: State,
-    limit: RuntimeLimit,
     event_id: usize,
     itr: usize,
-    quiet: bool,
-}
-
-/// Which scheduler the simulation should use.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SchedulerKind {
-    /// A normal scheduler, which executes events as soon as possible.
-    /// `SimTime` has no connection to wall time.
-    #[default]
-    Normal,
-    /// A realtime scheduler, which keeps `SimTime` in sync with the
-    /// wall time.
-    RealTime,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -108,7 +96,7 @@ impl Sim {
     /// Indicates whether the simulation has reached its limit.
     #[must_use]
     pub fn has_reached_limit(&self) -> bool {
-        self.param
+        self.options
             .limit
             .applies(self.param.itr + 1, self.sim_time())
     }
@@ -174,12 +162,12 @@ impl Sim {
         }
 
         // (0) Publish sim-start message
-        if !self.param.quiet {
+        if !self.options.quiet {
             println!("\u{23A1}");
             println!("\u{23A2} Simulation starting");
             println!("\u{23A2}  cqueue [{}]", symbol!(FT_CQUEUE));
             // TODO: add scheduler information.
-            println!("\u{23A2}  Event limit := {}", self.param.limit);
+            println!("\u{23A2}  Event limit := {}", self.options.limit);
             println!("\u{23A3}");
         }
 
@@ -210,9 +198,9 @@ impl Sim {
         );
 
         let mut limit = RuntimeLimit::EventCount(self.num_events_dispatched() + n);
-        mem::swap(&mut self.param.limit, &mut limit);
+        mem::swap(&mut self.options.limit, &mut limit);
         self.dispatch_all()?;
-        self.param.limit = limit;
+        self.options.limit = limit;
 
         Ok(())
     }
@@ -234,9 +222,9 @@ impl Sim {
         );
 
         let mut limit = RuntimeLimit::SimTime(t);
-        mem::swap(&mut self.param.limit, &mut limit);
+        mem::swap(&mut self.options.limit, &mut limit);
         self.dispatch_all()?;
-        self.param.limit = limit;
+        self.options.limit = limit;
 
         Ok(())
     }
@@ -291,7 +279,7 @@ impl Sim {
         };
         result.app.profiler.finish(result.app.param.itr);
 
-        let mut fes = result.app.world.sched.get().unwrap();
+        let mut fes = &result.app.world.sched;
         while let Some(event_frame) = fes.next_event() {
             result
                 .app
@@ -301,7 +289,7 @@ impl Sim {
         }
 
         if result.app.profiler.remaining.is_empty() && result.app.param.itr == 0 {
-            if !result.app.param.quiet {
+            if !result.app.options.quiet {
                 println!("\u{23A1}");
                 println!("\u{23A2} Empty simulation");
                 println!("\u{23A2}  Ended at event #0 after 0s");
@@ -312,7 +300,7 @@ impl Sim {
         }
 
         if result.app.profiler.remaining.is_empty() {
-            if !result.app.param.quiet {
+            if !result.app.options.quiet {
                 println!("\u{23A1}");
                 println!("\u{23A2} Simulation ended");
                 println!(
@@ -324,7 +312,7 @@ impl Sim {
 
             result
         } else {
-            if !result.app.param.quiet {
+            if !result.app.options.quiet {
                 println!("\u{23A1}");
                 println!("\u{23A2} Simulation stopped");
                 println!(
@@ -347,11 +335,11 @@ impl Sim {
     /// event exists in the future event set.
     #[allow(clippy::should_implement_trait)]
     fn dispatch_event(&mut self) -> Result<bool, Failure> {
-        let Some((time, event)) = self.world.sched.wait().next_event() else {
+        let Some((time, event)) = self.world.sched.next_event() else {
             return Ok(true);
         };
 
-        if self.param.limit.applies(self.param.itr + 1, time) {
+        if self.options.limit.applies(self.param.itr + 1, time) {
             self.world.schedule_event(event, time);
             return Ok(true);
         }
@@ -385,18 +373,16 @@ impl Sim {
 }
 
 impl Sim {
-    /// Creates a new network simulation, with an inner application `A`.
-    ///
-    /// This allready binds the simulation globals to this instance.
+    /// Creates a new network simulation.
     #[allow(clippy::new_ret_no_self)]
     pub fn new() -> SimBuilder {
-        SimBuilder::new()
+        SimBuilder::default()
     }
 
-    /// Sets the output directory for this simulation.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn set_output_dir(&self, dir: PathBuf) {
-        self.world.set_output_dir(dir);
+    /// Creates a new network simulation with a seed
+    #[allow(clippy::new_ret_no_self)]
+    pub fn seeded(seed: u64) -> SimBuilder {
+        SimBuilder::new(SimOptions::default().seeded(seed))
     }
 
     /// Returns a handle to the simulation globals.

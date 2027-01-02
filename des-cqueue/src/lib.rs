@@ -216,6 +216,7 @@ impl<E> CQueue<E> {
     }
 
     /// Peek
+    #[must_use]
     pub fn peek_front(&self) -> Option<u64> {
         if self.is_empty() {
             None

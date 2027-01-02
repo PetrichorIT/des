@@ -430,7 +430,7 @@ impl Node {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let handle = self.root().exec.handle()?;
+        let handle = self.exec.handle()?;
 
         #[cfg(not(tokio_unstable))]
         {
@@ -485,9 +485,8 @@ impl Node {
         _guard: &NodeActiveGuard,
         f: impl FnOnce() -> R,
     ) -> R {
-        let root = self.root();
-        let handle = if create || root.exec.is_live() {
-            root.exec.handle().ok()
+        let handle = if create || self.exec.is_live() {
+            self.exec.handle().ok()
         } else {
             None
         };
@@ -498,7 +497,7 @@ impl Node {
             self.driver_wakup_handles();
             f()
         };
-        root.drain();
+        self.drain();
         r
     }
 
@@ -506,8 +505,7 @@ impl Node {
     /// yield). Called inside a `dispatch` or a task it only records the request; the outermost
     /// dispatch or drain performs it.
     pub fn drain(self: &Arc<Self>) {
-        let root = self.root();
-        if !root.exec.is_live() {
+        if !self.exec.is_live() {
             return;
         }
 
@@ -515,14 +513,15 @@ impl Node {
         if defer {
             CTX.with(|c| {
                 let mut d = c.deferred.borrow_mut();
-                if !d.iter().any(|n| Arc::ptr_eq(n, &root)) {
-                    d.push(root);
+                if !d.iter().any(|n| Arc::ptr_eq(n, self)) {
+                    d.push(self.clone());
                 }
             });
             return;
         }
+
         let _in = DrainGuard::enter();
-        let mut work: VecDeque<_> = VecDeque::from([root]);
+        let mut work: VecDeque<_> = VecDeque::from([self.clone()]);
         while let Some(n) = work.pop_front() {
             n.exec.drain();
             for d in CTX.with(|c| c.deferred.take()) {

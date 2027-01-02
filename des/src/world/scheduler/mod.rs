@@ -77,19 +77,44 @@ pub struct RealtimeInjector {
 }
 
 impl RealtimeInjector {
+    /// The world this connector is connected to.
+    #[must_use]
+    pub fn world(&self) -> &Arc<World> {
+        &self.world
+    }
+
     /// Schedules an externally sourced event.
+    #[allow(clippy::must_use_candidate)]
     pub fn schedule_external(&self, event: NetEvent) -> SimTime {
         self.schedule_external_with(|_| event)
     }
 
     /// Schedules an externally sourced event with a timestamp.
+    #[allow(clippy::must_use_candidate)]
     pub fn schedule_external_with(&self, builder: impl FnOnce(SimTime) -> NetEvent) -> SimTime {
-        let wall_elapsed_ns = self.wall_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        #[allow(clippy::cast_possible_truncation)]
+        let wall_elapsed_ns = self
+            .wall_start
+            .elapsed()
+            .as_nanos()
+            .min(u128::from(u64::MAX)) as u64;
         // Clamp to >= now + 1ns so straggler external inputs never land in the past.
         let timestamp = SimTime(wall_elapsed_ns.max(self.world.now().0.saturating_add(1)));
         let event = builder(timestamp);
         self.world.schedule_event(event, timestamp);
         timestamp
+    }
+}
+
+impl Clone for RealtimeInjector {
+    fn clone(&self) -> Self {
+        self.injectors_ref.fetch_add(1, Ordering::Release);
+        Self {
+            world: self.world.clone(),
+            wall_start: self.wall_start,
+            condvar: self.condvar.clone(),
+            injectors_ref: self.injectors_ref.clone(),
+        }
     }
 }
 
@@ -190,5 +215,18 @@ impl<Q: PrioityQueue + Send> Scheduler for RealTimeScheduler<Q> {
 
             queue = self.queue.lock().unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct NoSchedAllowScheduler;
+#[cfg(test)]
+impl Scheduler for NoSchedAllowScheduler {
+    fn schedule(&self, key: EventKey, event: NetEvent) {
+        panic!("cannot schedule events in headless mode: {key} {event:?}")
+    }
+
+    fn next_event(&self) -> Option<(EventKey, NetEvent)> {
+        None
     }
 }

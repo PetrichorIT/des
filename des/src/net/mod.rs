@@ -333,10 +333,7 @@ impl<M: ?Sized> Clone for Channel<M> {
 
 impl<M: ?Sized> fmt::Debug for Channel<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.name() {
-            Some(n) => write!(f, "Channel({:?}, {n})", self.id()),
-            None => write!(f, "Channel({:?})", self.id()),
-        }
+        write!(f, "Channel({:?}, {})", self.id(), self.name())
     }
 }
 
@@ -376,13 +373,8 @@ impl<M: ?Sized> Channel<M> {
 
     /// None while the node is unnamed.
     #[must_use]
-    pub fn name(&self) -> Option<ObjectPath> {
-        Some(self.node().path()) // TODO
-    }
-
-    /// Gives the channel a name in the node namespace (merges its node into a new named node).
-    pub fn set_name(&self, name: &str) {
-        Node::new(name.into()).merge(&self.node());
+    pub fn name(&self) -> ObjectPath {
+        self.node().path()
     }
 
     /// Whether the channel is closed.

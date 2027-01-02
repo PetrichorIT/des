@@ -36,7 +36,7 @@ fn quasai_sync_non_blocking() {
         .attach(QuasaiSyncModule::default())
         .finish();
 
-    let mut rt = sim.seeded(123).build();
+    let mut rt = sim.build();
 
     let root = root.get_unique::<dyn Receiver>().unwrap();
     let other = other.get_unique::<dyn Receiver>().unwrap();
@@ -144,7 +144,7 @@ fn mutiple_active_tasks() {
 
     let handler = root.get_unique::<dyn Receiver>().unwrap();
 
-    let mut rt = sim.seeded(123).build();
+    let mut rt = sim.build();
 
     rt.schedule_message_to(
         Message::default().with_id(1),
@@ -250,7 +250,7 @@ fn one_node_timers() {
 
     let handler = root.get_unique::<dyn Receiver>().unwrap();
 
-    let mut rt = sim.seeded(123).build();
+    let mut rt = sim.build();
 
     rt.schedule_message_to(
         Message::default().with_id(1).with_kind(1),
@@ -305,7 +305,7 @@ fn one_module_delayed_recv() {
 
     let handler = root.get_unique::<dyn Receiver>().unwrap();
 
-    let mut rt = sim.seeded(123).build();
+    let mut rt = sim.build();
 
     rt.schedule_message_to(
         Message::default().with_id(1).with_kind(2),
@@ -336,7 +336,7 @@ fn mutiple_module_delayed_recv() {
     let gate_a = a.get_unique::<dyn Receiver>().unwrap();
     let gate_b = b.get_unique::<dyn Receiver>().unwrap();
 
-    let mut rt = rt.seeded(123).build();
+    let mut rt = rt.build();
 
     // # Module 1
     //  |0  |1  |2  |3  |4  |5  |6
@@ -384,7 +384,7 @@ fn semaphore_in_waiting_task() {
     let gate_a = a.get_unique::<dyn Receiver>().unwrap();
     let gate_b = b.get_unique::<dyn Receiver>().unwrap();
 
-    let mut rt = sim.seeded(123).build();
+    let mut rt = sim.build();
 
     rt.schedule_message_to(
         Message::default().with_id(1).with_kind(2),
@@ -476,7 +476,7 @@ fn async_time_sleep_far_future() {
         }),
     );
 
-    let result = sim.seeded(123).build().run();
+    let result = sim.build().run();
     assert!(result.error.is_none());
     assert_eq!(result.time, 10.0);
 }
@@ -499,7 +499,7 @@ fn async_time_sleep_select() {
         .require_join(),
     );
 
-    let result = sim.seeded(123).build().run();
+    let result = sim.build().run();
     assert!(result.error.is_none());
     assert_eq!(result.time, 5.0);
     assert_eq!(result.app.profiler.event_count, 1); // Just async wakeup for 5s, 10s will never be scheduled
@@ -521,7 +521,7 @@ fn async_time_sleep_reset() {
         .require_join(),
     );
 
-    let result = sim.seeded(123).build().run();
+    let result = sim.build().run();
     assert!(result.error.is_none());
     assert_eq!(result.time, 10.0);
     assert_eq!(result.app.profiler.event_count, 1); // Just async wakeup for 10s, 5s was not yet scheduled
@@ -558,7 +558,7 @@ fn async_time_timeout() {
         .require_join(),
     );
 
-    let result = sim.seeded(123).build().run();
+    let result = sim.build().run();
     assert!(result.error.is_none());
     assert_eq!(result.time, 15.0);
     // why 15s?
@@ -586,7 +586,7 @@ fn async_time_timeout_far_future() {
         }),
     );
 
-    let result = sim.seeded(123).build().run();
+    let result = sim.build().run();
     assert!(result.error.is_none());
     assert_eq!(result.time, 42.0);
 }
@@ -621,7 +621,7 @@ fn async_time_interval() {
         }),
     );
 
-    let _ = sim.seeded(123).max_time(100.0.into()).build().run();
+    let _ = sim.max_time(100.0.into()).build().run();
 }
 
 #[test]
@@ -693,7 +693,7 @@ fn async_time_interval_missed_tick_behaviour() {
         }),
     );
 
-    let _ = sim.seeded(123).max_time(100.0.into()).build().run();
+    let _ = sim.max_time(100.0.into()).build().run();
 }
 
 // #[test]
@@ -702,7 +702,7 @@ fn async_time_interval_missed_tick_behaviour() {
 //     let mut sim = Sim::new();
 //     sim.xnode_simple("main", JoinOnModule);
 //
-//     let v = sim.seeded(123).build().run();
+//     let v = sim.build().run();
 //     assert!(matches!(v.error.unwrap()[0].kind, ErrorKind::JoinError(_)));
 // }
 //
@@ -721,7 +721,7 @@ fn async_time_interval_missed_tick_behaviour() {
 //     let mut sim = Sim::new();
 //     sim.xnode_simple("main", PanicIsJoinable);
 //
-//     let v = sim.seeded(123).build().run();
+//     let v = sim.build().run();
 //     assert!(matches!(
 //         v.error.unwrap()[0].kind,
 //         ErrorKind::ModulePanic(_)
@@ -741,7 +741,7 @@ fn async_time_interval_missed_tick_behaviour() {
 //     let mut sim = Sim::new();
 //     sim.node("main", SpawnButNeverJoin);
 //
-//     let _ = sim.seeded(123).build().run();
+//     let _ = sim.build().run();
 // }
 //
 // struct SpawnButNeverJoin;
@@ -774,7 +774,7 @@ fn async_time_interval_missed_tick_behaviour() {
 //         );
 //     }
 //
-//     let _ = sim.seeded(123).build().run().into_result()?;
+//     let _ = sim.build().run().into_result()?;
 //
 //     let mut buf = Vec::new();
 //     while let Ok(v) = rx.try_recv() {
@@ -829,7 +829,7 @@ fn async_time_interval_missed_tick_behaviour() {
 //     );
 //
 //     let _err = sim
-//         .seeded(123)
+//
 //         .max_time(10.0.into())
 //         .build()
 //         .run()

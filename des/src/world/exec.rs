@@ -77,14 +77,7 @@ impl World {
     /// Low-level event scheduling
     #[track_caller]
     pub fn schedule_event(&self, event: NetEvent, time: SimTime) {
-        if let Some(sched) = self.sched.get() {
-            sched.schedule(time, event);
-        } else {
-            self.initial_event_queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((time, event));
-        }
+        self.sched.schedule(time, event);
     }
 
     /// Reports an error that will fail the current simulation. This will

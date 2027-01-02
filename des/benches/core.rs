@@ -183,7 +183,7 @@ fn build_chain(hops: u64) -> (SimBuilder, Arc<AtomicU64>) {
 
 /// Run and check: panics (outside timing) when the scenario is not what we think it is.
 fn run(sim: SimBuilder) {
-    let _ = sim.quiet().build().run().assert_no_err(); // ASSUMED: build() consumes; if it borrows, keep `sim` alive
+    let _ = sim.build().run().assert_no_err(); // ASSUMED: build() consumes; if it borrows, keep `sim` alive
 }
 
 #[track_caller]
@@ -240,12 +240,12 @@ fn bench_core(c: &mut Criterion) {
         g.bench_with_input(BenchmarkId::new("add_n", n), &n, |b, &n| {
             b.iter_batched(
                 || (),
-                |_| black_box(node_with(&Arc::default(), n)),
+                |_| black_box(node_with(&Sim::new(), n)),
                 BatchSize::SmallInput,
             )
         });
         // views: all objects exposing dyn Probe (n/2 + n/2)
-        let node = node_with(&Arc::default(), n);
+        let node = node_with(&Sim::new(), n);
         let first = node.get_first_by::<dyn Probe>(|_| true).unwrap(); // ASSUMED: iterator or Vec
         g.bench_with_input(BenchmarkId::new("get_all_dyn", n), &n, |b, _| {
             b.iter(|| black_box(node.get_all::<dyn Probe>().len()))
@@ -257,20 +257,6 @@ fn bench_core(c: &mut Criterion) {
         // ownership-weak handle: documented as O(N) scan
         g.bench_with_input(BenchmarkId::new("downgrade", n), &n, |b, _| {
             b.iter(|| black_box(first.downgrade()))
-        });
-        // merge of two nodes of n objects each (the global MERGE lock is part of the cost)
-        g.bench_with_input(BenchmarkId::new("merge_n+n", n), &n, |b, &n| {
-            b.iter_batched(
-                || {
-                    let sim = Sim::new();
-                    (node_with(&sim, n), node_with(&*sim, n), sim)
-                },
-                |(a, bnode, sim)| {
-                    a.merge(&bnode);
-                    black_box((a, sim))
-                },
-                BatchSize::SmallInput,
-            )
         });
     }
     g.finish();

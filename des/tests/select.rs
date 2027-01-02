@@ -31,10 +31,10 @@ fn deterministic_branching() {
     // Since the invalid behaviour is indetermistic.,
     // check multiple iterations
     for _ in 0..100 {
-        let mut rt = Sim::new();
+        let mut rt = Sim::seeded(123);
         rt.simple_node("root", Main);
 
-        let rt = rt.seeded(123).build();
+        let rt = rt.build();
         let v = rt.run();
         assert!(matches!(v.assert_no_err().app.profiler.event_count, 0));
     }

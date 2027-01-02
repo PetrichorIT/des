@@ -1,24 +1,31 @@
-use std::{thread, time::Duration};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    thread,
+    time::Duration,
+};
 
-use des::{Sim, world::RealTimeScheduler};
+use des::{SimBuilder, runtime::SimOptions, world::RealTimeScheduler};
 use des_cqueue::CQueue;
 
 #[test]
-fn time_base_co_simulation_thread() {
-    let sim = Sim::new();
-
-    let rt = sim.build_with(RealTimeScheduler::new(CQueue::new(
-        1024,
-        Duration::from_secs_f64(0.0025),
+fn scheduler_waits_for_all_injectors_to_finish() {
+    let sim = SimBuilder::new(SimOptions::default().scheduler(RealTimeScheduler::new(
+        CQueue::new(1024, Duration::from_secs_f64(0.0025)),
     )));
 
-    let inj = rt.sched_injector().unwrap();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let d = dropped.clone();
+
+    let inj = sim.sched_injector().unwrap();
     thread::spawn(move || {
-        println!("sleep staert");
         thread::sleep(Duration::from_secs(1));
-        println!("sleep end");
+        d.store(true, std::sync::atomic::Ordering::Release);
         drop(inj);
     });
 
-    let _ = rt.run().assert_no_err();
+    let _ = sim.build().run().assert_no_err();
+    assert!(
+        dropped.load(std::sync::atomic::Ordering::Acquire),
+        "simulaation finished before injector was dropped"
+    )
 }

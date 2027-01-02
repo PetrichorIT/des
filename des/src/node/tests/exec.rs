@@ -88,15 +88,15 @@ fn ambient_spawn_in_dispatch_and_panics_outside() {
     assert!(res.is_err());
 }
 
-#[test]
-#[serial]
-fn no_runtime_until_used() {
-    let world = World::headless();
-    let n = Node::unnamed(&world);
-    n.drain(); // no-op
-    let m = Node::unnamed(&world);
-    n.merge(&m); // would fail if m had a runtime
-}
+// #[test]
+// #[serial]
+// fn no_runtime_until_used() {
+//     let world = World::headless();
+//     let n = Node::unnamed(&world);
+//     n.drain(); // no-op
+//     let m = Node::unnamed(&world);
+//     n.merge(&m); // would fail if m had a runtime
+// }
 
 #[test]
 #[serial]
@@ -474,46 +474,6 @@ fn task_panic_is_surfaced_through_join_handle() {
         .build()
         .unwrap();
     assert!(rt.block_on(h).unwrap_err().is_panic());
-}
-
-// ---- merge / forwarding ----
-#[test]
-#[serial]
-fn merge_winner_may_have_runtime_loser_may_not() {
-    let world = World::headless();
-    let a = Node::new_in("a".into(), &world);
-    let b = Node::unnamed(&world);
-    let l = log();
-    let l1 = l.clone();
-    a.spawn(async move {
-        push(&l1, "a-task");
-    })
-    .unwrap();
-    a.merge(&b); // is ok
-    // b now forwards to a
-    let l2 = l.clone();
-    b.execute(|| {
-        let l3 = l2.clone();
-        tokio::spawn(async move {
-            push(&l3, "via-b");
-        });
-    });
-    assert_eq!(get(&l), ["a-task", "via-b"]);
-
-    let d = Node::unnamed(&world);
-    d.spawn(async {}).unwrap();
-}
-
-#[test]
-#[serial]
-fn merged_node_shares_the_runtime_for_sim_end() {
-    let world = World::headless();
-    let a = Node::new_in("a".into(), &world);
-    let b = Node::unnamed(&world);
-    a.merge(&b);
-    a.at_sim_start();
-    a.at_sim_end().unwrap();
-    assert!(matches!(b.spawn(async {}), Err(RuntimeClosed)));
 }
 
 // ---- threads ----

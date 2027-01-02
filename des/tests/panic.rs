@@ -1,11 +1,11 @@
 use std::time::Duration;
 
 use des::{
-    ErrorKind, Failure, Sim,
+    ErrorKind, Failure, Sim, SimBuilder,
     net::{Receiver, message::Message},
     node::{Object, UnwindBehaviour, current},
     object,
-    runtime::handlers::AsyncObjectHandler,
+    runtime::{SimOptions, handlers::AsyncObjectHandler},
     time::sleep,
 };
 use serial_test::serial;
@@ -25,7 +25,7 @@ fn catch_panic_at_handle_message() {
     let mut sim = Sim::new();
     let handler = sim.simple_node("alice", PanicAtHandle);
 
-    let mut rt = sim.seeded(123).build();
+    let mut rt = sim.build();
     rt.schedule_message_to(Message::default(), handler.cast().unwrap(), 5.0.into());
     let res = rt.run();
 
@@ -45,7 +45,7 @@ fn catch_panic_at_sim_start() {
     let mut sim = Sim::new();
     let _handler = sim.simple_node("alice", PanicAtSimStart);
 
-    let rt = sim.seeded(123).build();
+    let rt = sim.build();
     let _ = rt.run();
 }
 
@@ -62,7 +62,7 @@ fn catch_panic_at_sim_end() {
     let mut sim = Sim::new();
     let _handler = sim.simple_node("alice", PanicAtSimEnd);
 
-    let rt = sim.seeded(123).build();
+    let rt = sim.build();
     let _ = rt.run();
 }
 
@@ -85,7 +85,7 @@ fn unwind_sim_panic_at_handle_message() {
     let mut sim = Sim::new();
     let handler = sim.simple_node("alice", SimPanicAtHandle);
 
-    let mut rt = sim.seeded(123).build();
+    let mut rt = sim.build();
     rt.schedule_message_to(Message::default(), handler.cast().unwrap(), 5.0.into());
     let err = rt.run().error.unwrap();
     assert!(matches!(err[0].kind, ErrorKind::ModulePanic(_)));
@@ -108,7 +108,7 @@ fn unwind_sim_panic_at_sim_start() {
     let mut sim = Sim::new();
     let _handler = sim.simple_node("alice", SimPanicAtSimStart);
 
-    let rt = sim.seeded(123).build();
+    let rt = sim.build();
     let err = rt.run().error.unwrap();
     assert!(matches!(err[0].kind, ErrorKind::ModulePanic(_)));
 }
@@ -130,7 +130,7 @@ fn unwind_sim_panic_at_sim_end() {
     let mut sim = Sim::new();
     let _handler = sim.simple_node("alice", SimPanicAtSimEnd);
 
-    let rt = sim.seeded(123).build();
+    let rt = sim.build();
     let err = rt.run().error.unwrap();
 
     assert!(matches!(err[0].kind, ErrorKind::ModulePanic(_)));
@@ -158,7 +158,7 @@ fn unwind_behaviour_unwind_always_panics() {
     let mut sim = Sim::new();
     let handler = sim.simple_node("alice", PanicWithUnwindAllways);
 
-    let mut rt = sim.seeded(123).build();
+    let mut rt = sim.build();
     rt.schedule_message_to(Message::default(), handler.cast().unwrap(), 5.0.into());
     let err = rt.run().error.unwrap();
     assert!(matches!(err[0].kind, ErrorKind::ModulePanic(_)));
@@ -198,7 +198,7 @@ fn unwind_behaviour_unwind_always_panics() {
 //     );
 //     let gate = sim.gate("alice", "port");
 //
-//     let mut rt = sim.seeded(123).build();
+//     let mut rt = sim.build();
 //     rt.add_message_onto(gate, Message::default(), 5.0.into());
 //     rt.run().into_result().map(|_| ())
 // }
@@ -206,11 +206,12 @@ fn unwind_behaviour_unwind_always_panics() {
 #[serial]
 #[test]
 fn task_panic_unobserved() -> Result<(), Failure> {
-    let mut sim = Sim::new();
-    sim.set_default_unwind_behavior(UnwindBehaviour {
-        ignore_panics: true,
-        ..Default::default()
-    });
+    let mut sim = SimBuilder::new(SimOptions::default().default_unwind_behaviour(
+        UnwindBehaviour {
+            ignore_panics: true,
+            ..Default::default()
+        },
+    ));
 
     sim.simple_node(
         "alice",
@@ -226,7 +227,7 @@ fn task_panic_unobserved() -> Result<(), Failure> {
         }),
     );
 
-    let rt = sim.seeded(123).build();
+    let rt = sim.build();
     let res = rt.run();
     assert!(res.error.is_none());
     assert_eq!(res.time, 10.0);
@@ -252,7 +253,7 @@ fn task_panic_will_only_report() -> Result<(), Failure> {
         }),
     );
 
-    let rt = sim.seeded(123).build();
+    let rt = sim.build();
     let res = rt.run();
     assert!(res.error.is_some());
     assert_eq!(res.time, 10.0);
@@ -263,11 +264,13 @@ fn task_panic_will_only_report() -> Result<(), Failure> {
 #[serial]
 #[test]
 fn task_spawned_panic_will_crash() -> Result<(), Failure> {
-    let mut sim = Sim::new();
-    sim.set_default_unwind_behavior(UnwindBehaviour {
-        on_panic_abort: true,
-        ..Default::default()
-    });
+    let mut sim = SimBuilder::new(SimOptions::default().default_unwind_behaviour(
+        UnwindBehaviour {
+            on_panic_abort: true,
+            ..Default::default()
+        },
+    ));
+
     sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
@@ -282,7 +285,7 @@ fn task_spawned_panic_will_crash() -> Result<(), Failure> {
         }),
     );
 
-    let rt = sim.seeded(123).build();
+    let rt = sim.build();
     let res = rt.run();
     assert!(res.error.is_some());
     assert_eq!(res.time, 1.0);
@@ -293,11 +296,12 @@ fn task_spawned_panic_will_crash() -> Result<(), Failure> {
 #[serial]
 #[test]
 fn task_async_handler_panic_will_crash() -> Result<(), Failure> {
-    let mut sim = Sim::new();
-    sim.set_default_unwind_behavior(UnwindBehaviour {
-        on_panic_abort: true,
-        ..Default::default()
-    });
+    let mut sim = SimBuilder::new(SimOptions::default().default_unwind_behaviour(
+        UnwindBehaviour {
+            on_panic_abort: true,
+            ..Default::default()
+        },
+    ));
     sim.simple_node(
         "alice",
         AsyncObjectHandler::new(|_| async move {
@@ -306,7 +310,7 @@ fn task_async_handler_panic_will_crash() -> Result<(), Failure> {
         }),
     );
 
-    let rt = sim.seeded(123).build();
+    let rt = sim.build();
     let res = rt.run();
     assert!(res.error.is_some());
     assert_eq!(res.time, 1.0);

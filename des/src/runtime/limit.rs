@@ -5,12 +5,13 @@ use std::{fmt::Display, mem};
 /// A composed limit that terminates the event execution of
 /// a runtime.
 ///
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum RuntimeLimit {
     /// A unbounded runtime. A runtime with this limit will
     /// only finish if the all events are handled and no new
     /// events have been created.
+    #[default]
     None,
 
     /// A bound based on the number of executed events.

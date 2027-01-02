@@ -32,7 +32,7 @@ fn builder_async_fn_quasai_sync() {
     );
 
     assert_eq!(done.load(Ordering::SeqCst), false);
-    let _ = sim.seeded(123).build().run();
+    let _ = sim.build().run();
     assert_eq!(done.load(Ordering::SeqCst), true);
 }
 
@@ -58,7 +58,7 @@ fn builder_async_fn_sleep() {
     );
 
     assert_eq!(time.load(Ordering::SeqCst), 0);
-    let _ = sim.seeded(123).build().run();
+    let _ = sim.build().run();
     assert_eq!(time.load(Ordering::SeqCst), 10);
 }
 
@@ -83,7 +83,7 @@ fn builder_async_fn_message_recv() {
 
     let alice = alice.cast::<dyn Receiver>().unwrap();
 
-    let mut rt = sim.seeded(123).build();
+    let mut rt = sim.build();
     rt.schedule_message_to(Message::default().with_id(1), alice.clone(), 1.0.into());
     rt.schedule_message_to(Message::default().with_id(2), alice.clone(), 2.0.into());
     rt.schedule_message_to(Message::default().with_id(3), alice, 3.0.into());
@@ -133,7 +133,7 @@ fn builder_async_fn_message_recv() {
 //         },
 //     );
 //
-//     let _ = sim.seeded(123).build().run();
+//     let _ = sim.build().run();
 //     assert_eq!(counter.load(Ordering::SeqCst), (0..16).sum());
 // }
 
@@ -184,7 +184,7 @@ fn builder_async_no_join() {
         AsyncObjectHandler::new(|_| async move { std::future::pending().await }),
     );
 
-    let _ = sim.seeded(123).build().run();
+    let _ = sim.build().run();
 }
 
 #[test]
@@ -196,7 +196,7 @@ fn builder_async_require_join() {
         AsyncObjectHandler::new(|_| async move { std::future::pending().await }).require_join(),
     );
 
-    let v = sim.seeded(123).build().run();
+    let v = sim.build().run();
     assert!(matches!(v.error.unwrap()[0].kind, ErrorKind::JoinError(_)));
 }
 
@@ -217,7 +217,7 @@ fn builder_async_require_join() {
 //
 //     sim.xnode_simple("alice", software);
 //
-//     let _ = sim.seeded(123).max_time(25.0.into()).build().run();
+//     let _ = sim.max_time(25.0.into()).build().run();
 //
 //     // once at 0, 15, next would be 30
 //     assert_eq!(COUNTER.load(Ordering::SeqCst), 2);

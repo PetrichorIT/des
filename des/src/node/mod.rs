@@ -25,11 +25,10 @@
 #[cfg(feature = "mpi")]
 use std::sync::atomic::AtomicU32;
 use std::{
-    any::{Any, TypeId, type_name},
+    any::{Any, TypeId},
     collections::HashMap,
     fmt::{self, Debug},
-    marker::PhantomData,
-    sync::{Arc, Mutex, OnceLock, Weak, atomic::AtomicU8},
+    sync::{Arc, Weak, atomic::AtomicU8},
 };
 
 use des_sync_utils::RwLock;
@@ -37,8 +36,10 @@ use des_sync_utils::RwLock;
 use crate::{ObjectPath, node::exec::Exec, world::World};
 
 mod api;
+mod bundle;
 mod exec;
 mod lifecycle;
+mod link;
 mod ptr;
 
 pub mod members;
@@ -50,7 +51,9 @@ mod macros;
 mod tests;
 
 pub use self::api::*;
+pub use self::bundle::*;
 pub use self::exec::*;
+pub use self::link::*;
 pub use self::ptr::*;
 
 type AnyBox = Box<dyn Any + Send + Sync>;
@@ -59,9 +62,6 @@ type AnyBox = Box<dyn Any + Send + Sync>;
 pub type NodePtr = Arc<Node>;
 /// A node ID
 pub type NodeId = u32;
-
-/// Serializes merges, so only one thread ever holds two table locks.
-static MERGE: Mutex<()> = Mutex::new(());
 
 /// The unique identifier for a node
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,113 +75,6 @@ impl fmt::Debug for ObjUID {
         write!(f, "ObjUID({}.{})", self.node, self.seq)
     }
 }
-
-/// A backlink to enable an `Obj<T>` to find its containing `Ptr<Obj<T>>`.
-/// Uses the UID and a backlink to the node aggregate to get the ref.
-#[derive(Debug, Default)]
-struct BackLink {
-    uid: OnceLock<ObjUID>,            // unique across aggregates, never changes
-    node_backlink: Mutex<Weak<Node>>, // rewritten on merge
-}
-
-impl BackLink {
-    fn empty() -> BackLink {
-        BackLink {
-            uid: OnceLock::new(),
-            node_backlink: Mutex::new(Weak::new()),
-        }
-    }
-}
-
-/// Put a `Me<Self>` field in your struct, create it with `Me::new()`, and name
-/// the field in `object!(Type { field })`. It starts **uninitialized**: the
-/// object's id and node are assigned by [`Node::add`]. It holds only a weak link, so it
-/// creates no reference cycle.
-pub struct Me<T> {
-    link: Arc<BackLink>,
-    _phantom: PhantomData<fn() -> T>,
-}
-
-impl<T> Me<T> {
-    /// Creates a new uninitailized `&self` pointer.
-    #[must_use]
-    pub fn new() -> Self {
-        Me {
-            link: Arc::new(BackLink::empty()),
-            _phantom: PhantomData,
-        }
-    }
-
-    /// False until the object has been added to a node.
-    #[must_use]
-    pub fn is_initialized(&self) -> bool {
-        self.link.uid.get().is_some()
-    }
-
-    /// The object's id, or None while uninitialized. It survives the node.
-    #[must_use]
-    pub fn uid(&self) -> Option<ObjUID> {
-        self.link.uid.get().copied()
-    }
-
-    /// The node this object currently belongs to.
-    ///
-    /// # Panics
-    ///
-    /// This function panics if the self-ptr is uninitialized
-    #[track_caller]
-    #[must_use]
-    pub fn node(&self) -> Arc<Node> {
-        // Upgrade under the lock: a merge cannot free the old home before it
-        // has taken this lock to rewrite it.
-        let home = self.link.node_backlink.lock().unwrap().upgrade();
-        match home {
-            Some(inner) => inner,
-            None if self.is_initialized() => panic!("node is gone, called during drop"),
-            None => panic!("Me<Self> is uninitialized"),
-        }
-    }
-}
-
-impl<T: Send + Sync + 'static> Me<T> {
-    /// A pointer to this very object. Do not store the result in the object:
-    /// that is a reference cycle.
-    ///
-    /// # Panics
-    ///
-    /// This function panics if the self pointer is not initialized or
-    /// the node state is corrupted.
-    #[must_use]
-    pub fn this(&self) -> Ptr<T> {
-        let uid = self.uid().expect("no this: uid");
-        self.node().find(uid).expect("no this: not found")
-    }
-
-    /// A pointer to this very object. Do not store the result in the object:
-    /// that is a reference cycle.
-    #[must_use]
-    pub fn try_this(&self) -> Option<Ptr<T>> {
-        let uid = self.uid()?;
-        self.node().find(uid)
-    }
-}
-
-impl<T> Default for Me<T> {
-    fn default() -> Self {
-        Me::new()
-    }
-}
-
-impl<T> fmt::Debug for Me<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.uid() {
-            Some(uid) => write!(f, "Me({uid:?})"),
-            None => f.write_str("Me(uninitialized)"),
-        }
-    }
-}
-
-// #-------- Registration -------#
 
 /// A helper struct for registering `dyn Trait` interfaces
 /// for a concrete type. Used only in `Object::views`.
@@ -266,15 +159,6 @@ pub trait Object: Send + Sync + 'static {
     fn at_sim_end(&self) {}
 
     #[doc(hidden)]
-    #[must_use]
-    fn type_name() -> &'static str
-    where
-        Self: Sized,
-    {
-        type_name::<Self>()
-    }
-
-    #[doc(hidden)]
     fn me(&self) -> Option<&Me<Self>>
     where
         Self: Sized,
@@ -282,12 +166,6 @@ pub trait Object: Send + Sync + 'static {
         None
     }
 }
-
-#[derive(Debug)]
-struct View {
-    owner: ObjUID,
-    arc: AnyBox,
-} // raw is a Raw<view>
 
 struct Member {
     // Arc, not Box: raw pointers into it must survive moves of this handle.
@@ -330,10 +208,6 @@ pub struct Node {
     table: RwLock<Table>,
     world: Weak<World>,
     exec: Exec,
-    /// Set once, when merged away. Points one way only, so no cycle. Once set,
-    /// table will not contain any more data. However not modelled as an enum for
-    /// lookup speed
-    forward: OnceLock<Arc<Node>>,
 }
 
 const STATE_CREATED: u8 = 0;
@@ -370,7 +244,6 @@ impl Node {
             }),
             world: Arc::downgrade(world),
             exec: Exec::default(),
-            forward: OnceLock::default(),
         })
     }
 
@@ -410,44 +283,16 @@ impl Node {
 }
 
 impl Node {
-    /// The surviving aggregate at the end of the forwarding chain.
-    fn root(self: &Arc<Self>) -> Arc<Self> {
-        let mut cur = self.clone();
-        while let Some(next) = cur.forward.get() {
-            cur = next.clone();
-        }
-        cur
-    }
-
     /// Run f on the live table. `forward` is only set under the write lock,
     /// so checking it while holding a lock is race-free.
     fn read<R>(self: &Arc<Self>, f: impl FnOnce(&Arc<Self>, &Table) -> R) -> R {
-        let mut cur = self.clone();
-        loop {
-            cur = cur.root();
-            let t = cur.table.read();
-            if cur.forward.get().is_none() {
-                return f(&cur, &t);
-            }
-        }
-    }
-
-    fn link_of(self: &Arc<Self>, owner: ObjUID) -> Option<Arc<BackLink>> {
-        self.read(|_, t| {
-            t.members
-                .iter()
-                .find(|m| m.link.uid.get() == Some(&owner))
-                .map(|m| m.link.clone())
-        })
+        f(self, &self.table.read())
     }
 
     /// Position among the objects of the same concrete type, in add order (the winner's first after a merge).
     fn instance_of(self: &Arc<Self>, owner: ObjUID) -> Option<usize> {
         self.read(|_, t| {
-            let me = t
-                .members
-                .iter()
-                .find(|m| m.link.uid.get() == Some(&owner))?;
+            let me = t.members.iter().find(|m| m.link.uid() == Some(owner))?;
             Some(
                 t.members
                     .iter()
@@ -460,172 +305,28 @@ impl Node {
 
     fn type_name_of(self: &Arc<Self>, owner: ObjUID) -> Option<&'static str> {
         self.read(|_, t| {
-            let me = t
-                .members
-                .iter()
-                .find(|m| m.link.uid.get() == Some(&owner))?;
+            let me = t.members.iter().find(|m| m.link.uid() == Some(owner))?;
             Some(me.ty_name)
         })
     }
 
-    /// Adds a new object to the node
-    ///
-    /// # Panics
-    ///
-    /// This function panics if the `Me` pointers
-    /// in the provided argument are already initialized.
-    pub fn add<C: Object>(self: &Arc<Self>, value: C) -> Ptr<C> {
-        // (1) All possible processing runs here before the locks are taken
-
-        // (1.1) Create the Obj<T>
-        let link = match value.me() {
-            Some(me) => me.link.clone(),
-            None => Arc::new(BackLink::empty()),
-        };
-        assert!(
-            link.uid.get().is_none(),
-            "Me was already initialized: it can belong to one object only"
-        );
-
-        let obj = Arc::new(value);
-
-        // (1.2) Register views locally
-        let mut r = Registrar {
-            obj: obj.clone(),
-            views: HashMap::default(),
-        };
-        r.view::<C>(|c| c);
-        r.view::<dyn Object>(|c| c);
-        C::views(&mut r);
-
-        // (2) Register in node
-        let mut cur = self.clone();
-        loop {
-            // (2.1) If node was abandoned, goto next
-            cur = cur.root();
-            let mut t = cur.table.write();
-            if cur.forward.get().is_some() {
-                continue; // merged while we waited
-            }
-
-            let uid = ObjUID {
-                node: cur.id,
-                seq: t.next_obj_seq,
-            };
-            t.next_obj_seq += 1;
-            link.uid.set(uid).expect("illegal state");
-
-            // (2.2) Create backlink to newest aggregate (close fn calls)
-            *link.node_backlink.lock().unwrap() = Arc::downgrade(&cur);
-
-            // (2.3) Add views and members to table
-            for (id, raw) in r.views {
-                t.views.entry(id).or_default().push(View {
-                    owner: uid,
-                    arc: raw,
-                });
-            }
-
-            // TODO
-            let _type_name = C::type_name();
-
-            t.members.push(Arc::new(Member {
-                object: r.obj,
-                link,
-                state: AtomicU8::new(STATE_CREATED),
-
-                ty: TypeId::of::<C>(),
-                ty_name: type_name::<C>(),
-            }));
-
-            // (2.4) Create Ptr
-            return Ptr {
-                agg: cur.clone(),
-                owner: uid,
-                obj,
-            };
-        }
-    }
-
-    /// Absorb `other`. Existing Ptrs to either side stay valid.
-    ///
-    /// # Panics
-    ///
-    /// This function panics if there is a naming conflict
-    /// or both nodes have already done async work.
-    pub fn merge(self: &Arc<Self>, other: &Arc<Self>) {
-        // (1) Ensure no concurrent merge
-        let _serial = MERGE.lock().unwrap();
-        let (win, lose) = (self.root(), other.root());
-
-        if Arc::ptr_eq(&win, &lose) {
-            return;
-        }
-
-        assert!(
-            Arc::ptr_eq(&win.world(), &lose.world()),
-            "cannot merge, nodes belong to different worlds"
-        );
-        assert_ne!(win.id, lose.id, "same node id, nodes from different world");
-
-        // Decide before touching anything. State only changes inside merge,
-        // which MERGE serializes, so this cannot go stale.
-        {
-            let (ws, ls) = (win.table.read(), lose.table.read());
-            assert!(
-                ws.path.as_str().is_empty() || ls.path.as_str().is_empty(),
-                "cannot merge, both runtimes are named"
-            );
-        }
-
-        assert!(!lose.exec.is_live(), "cannot merge, loser has runtime");
-
-        let mut w = win.table.write();
-        let mut l = lose.table.write();
-
-        // (2) Copy members and views into winning aggregate and update pointers
-        for m in &l.members {
-            *m.link.node_backlink.lock().unwrap() = Arc::downgrade(&win);
-        }
-        w.members.append(&mut l.members);
-
-        for (id, mut views) in l.views.drain() {
-            w.views.entry(id).or_default().append(&mut views);
-        }
-        assert!(
-            lose.forward.set(win.clone()).is_ok(),
-            "illegal state: forward was already set"
-        );
-    }
-
     /// Checks whether two nodes are the same
     pub fn same(self: &Arc<Self>, other: &Arc<Self>) -> bool {
-        Arc::ptr_eq(&self.root(), &other.root())
-    }
-
-    // # Retrieval APi
-
-    fn ptr<U: ?Sized + Send + Sync + 'static>(self: &Arc<Self>, v: &View) -> Option<Ptr<U>> {
-        let obj = v.arc.downcast_ref::<Arc<U>>()?.clone();
-        Some(Ptr {
-            agg: self.clone(),
-            owner: v.owner,
-            obj,
-        })
+        Arc::ptr_eq(self, other)
     }
 
     /// Gets all objects with views matching the query.
     pub fn get_all<Q: ?Sized + Send + Sync + 'static>(self: &Arc<Self>) -> Vec<Ptr<Q>> {
         self.read(|agg, t| {
             let views = t.views.get(&TypeId::of::<Q>()).into_iter().flatten();
-            views.filter_map(|v| agg.ptr(v)).collect()
+            views.filter_map(|v| v.ptr(agg)).collect()
         })
     }
 
     /// The i-th object of concrete type C. `views[TypeId::of::<C>()]` holds exactly the C objects, because
     /// `add` registers every object under its own type; so the index agrees with `instance_of`.
     pub fn get_nth<C: Object>(self: &Arc<Self>, i: usize) -> Option<Ptr<C>> {
-        self.read(|node, t| node.ptr(t.views.get(&TypeId::of::<C>())?.get(i)?))
+        self.read(|node, t| t.views.get(&TypeId::of::<C>())?.get(i)?.ptr(node))
     }
 
     /// Gets the first object with a view matching the query.
@@ -635,14 +336,14 @@ impl Node {
     ) -> Option<Ptr<Q>> {
         self.read(move |agg, t| {
             let views = t.views.get(&TypeId::of::<Q>()).into_iter().flatten();
-            views.filter_map(|v| agg.ptr(v)).find(closure)
+            views.filter_map(|v| v.ptr(agg)).find(closure)
         })
     }
 
     /// Some only if exactly one object is viewable as U.
     pub fn get_unique<Q: ?Sized + Send + Sync + 'static>(self: &Arc<Self>) -> Option<Ptr<Q>> {
         self.read(|agg, t| match t.views.get(&TypeId::of::<Q>())?.as_slice() {
-            [only] => agg.ptr(only),
+            [only] => only.ptr(agg),
             _ => None,
         })
     }
@@ -654,7 +355,7 @@ impl Node {
                 .get(&TypeId::of::<U>())?
                 .iter()
                 .find(|v| v.owner == owner)?;
-            agg.ptr(v)
+            v.ptr(agg)
         })
     }
 }
