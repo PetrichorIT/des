@@ -66,8 +66,7 @@ impl RuntimeLimit {
     pub fn sim_time_bound(&self) -> SimTime {
         match self {
             RuntimeLimit::SimTime(t) => *t,
-            RuntimeLimit::EventCount(_) => SimTime::MAX,
-            RuntimeLimit::None => SimTime::MAX,
+            RuntimeLimit::EventCount(_) | RuntimeLimit::None => SimTime::MAX,
             RuntimeLimit::CombinedAnd(lhs, rhs) | RuntimeLimit::CombinedOr(lhs, rhs) => {
                 lhs.sim_time_bound().min(rhs.sim_time_bound())
             }

@@ -1,6 +1,7 @@
 //! Whole-simulation tests for run signatures.
 
-use std::{num::NonZeroU64, sync::Arc, time::Duration};
+use std::num::NonZeroUsize;
+use std::{sync::Arc, time::Duration};
 
 use des::net::{Receiver, medium::FixedDelay, message::Message};
 use des::object;
@@ -90,11 +91,11 @@ fn identical_runs_are_identical() {
 fn modes_agree() {
     let all = full(&BASE);
     let last = simulate(options(SignatureKind::Final), &BASE, 0).unwrap();
-    let n = NonZeroU64::new(2).unwrap();
+    let n = NonZeroUsize::new(2).unwrap();
     let every = simulate(options(SignatureKind::Every(n)), &BASE, 0).unwrap();
 
     assert_eq!((last.value, every.value), (all.value, all.value));
-    assert_eq!(all.trace.len() as u64, all.events);
+    assert_eq!(all.trace.len(), all.events);
     assert!(last.trace.is_empty());
     let sampled: Vec<u64> = all.trace.iter().skip(1).step_by(2).copied().collect();
     assert_eq!(every.trace, sampled);
@@ -141,25 +142,25 @@ fn timing_change_fails_at_the_diverging_event() {
     simulate(options(SignatureKind::None).expect(expected), &sends, 0);
 }
 
-// /// Needs the arrival hook: only the message kind differs, no event changes.
-// #[test]
-// #[serial]
-// fn message_kind_is_traced_at_arrival() {
-//     let base = full(&BASE);
-//     let other = full(&[BASE[0], Outgoing { kind: 2, ..BASE[1] }]);
-//
-//     assert_eq!(base.events, other.events);
-//     assert_ne!(base.value, other.value);
-//     // events by time: send 10, arrival 15, send 20, arrival 25, idle 100
-//     assert_eq!(base.trace[..3], other.trace[..3]);
-//     assert_ne!(base.trace[3], other.trace[3]);
-// }
-//
-// #[test]
-// #[serial]
-// #[should_panic(expected = "first: 4, last: 4")]
-// fn kind_change_fails_at_the_arrival() {
-//     let expected = full(&BASE);
-//     let sends = [BASE[0], Outgoing { kind: 2, ..BASE[1] }];
-//     simulate(options(SignatureKind::None).expect(expected), &sends, 0);
-// }
+/// Needs the arrival hook: only the message kind differs, no event changes.
+#[test]
+#[serial]
+fn message_kind_is_traced_at_arrival() {
+    let base = full(&BASE);
+    let other = full(&[BASE[0], Outgoing { kind: 2, ..BASE[1] }]);
+
+    assert_eq!(base.events, other.events);
+    assert_ne!(base.value, other.value);
+    // events by time: send 10, arrival 15, send 20, arrival 25, idle 100
+    assert_eq!(base.trace[..3], other.trace[..3]);
+    assert_ne!(base.trace[3], other.trace[3]);
+}
+
+#[test]
+#[serial]
+#[should_panic(expected = "first: 4, last: 4")]
+fn kind_change_fails_at_the_arrival() {
+    let expected = full(&BASE);
+    let sends = [BASE[0], Outgoing { kind: 2, ..BASE[1] }];
+    simulate(options(SignatureKind::None).expect(expected), &sends, 0);
+}

@@ -120,7 +120,7 @@ impl RealtimeInjector {
     }
 
     /// Schedules an externally sourced event with a timestamp.
-    #[allow(clippy::must_use_candidate)]
+    #[allow(clippy::must_use_candidate, clippy::missing_panics_doc)]
     pub fn schedule_external_with(
         &self,
         builder: impl FnOnce(SimTime) -> NetEvent,
@@ -296,7 +296,7 @@ impl<Q: PrioityQueue + Send + 'static> Scheduler for RealTimeScheduler<Q> {
             }
 
             // (B) Not due: sleep or spin until it is, or until something changes
-            let remaining = target - elapsed;
+            let remaining = target.saturating_sub(elapsed);
 
             // (B.1) Yield
             if remaining > self.spin_threshold {

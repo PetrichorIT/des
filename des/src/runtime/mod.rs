@@ -14,7 +14,7 @@ use std::{
     mem,
     ops::Deref,
     panic::{PanicHookInfo, set_hook, take_hook},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
 };
 
 mod bench;
@@ -293,7 +293,7 @@ impl Sim {
             .map(|r| r.finish(nodes.iter().map(|n| (n.id(), n.rng().next_u64()))));
 
         let mut fes = &result.app.world.sched;
-        while let Some(event_frame) = fes.next_event(result.app.options.limit.sim_time_bound()) {
+        while let Some(event_frame) = fes.next_event(SimTime::MAX) {
             result
                 .app
                 .profiler
@@ -369,7 +369,8 @@ impl Sim {
                 NetEvent::NodeEvent(e) => (e.node.id(), None, 1), // plus the NodeEventKind
             };
 
-            recorder.event(time.0, node, object, kind);
+            recorder.event(time, node, object, kind);
+            self.world.sig.store(0, Ordering::Relaxed);
         }
 
         // Let this be the only position where SimTime is changed
@@ -377,7 +378,8 @@ impl Sim {
         event.handle(self)?;
 
         if let Some(recorder) = self.recorder.as_mut() {
-            recorder.event_done();
+            let mixin = self.world.sig.load(Ordering::Relaxed);
+            recorder.event_done(mixin);
         }
 
         Ok(false)

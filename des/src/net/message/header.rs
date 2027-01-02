@@ -30,7 +30,7 @@ pub struct Header {
 
 /// A endpoint of a network connection.
 #[allow(missing_docs)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Endpoint {
     pub owner: ObjUID,
     pub chan: ChannelId,

@@ -1,13 +1,15 @@
 //! Run signatures: a rolling hash over dispatched events and message arrivals.
 
-use std::num::NonZeroU64;
-use xxhash_rust::xxh3::xxh3_64_with_seed;
+use std::{hash::Hasher, num::NonZeroUsize};
+use xxhash_rust::xxh3::{Xxh3, xxh3_64_with_seed};
+
+use crate::{node::NodeId, time::SimTime};
 
 /// Bump whenever the hashed bytes change; old baselines are then rejected.
 const VERSION: u32 = 1;
 
 const TAG_EVENT: u8 = 1;
-const TAG_ARRIVAL: u8 = 2;
+const TAG_USER: u8 = 2;
 const TAG_END: u8 = 3;
 
 /// What is recorded. The final value is the same in every mode.
@@ -19,13 +21,13 @@ pub enum SignatureKind {
     /// Store only the final signature, no per-event signatures.
     Final,
     /// Store every n-th signature.
-    Every(NonZeroU64),
+    Every(NonZeroUsize),
     /// Store every event signature.
     Full,
 }
 
 impl SignatureKind {
-    fn stride(self) -> u64 {
+    fn stride(self) -> usize {
         match self {
             SignatureKind::None | SignatureKind::Final => 0,
             SignatureKind::Every(n) => n.get(),
@@ -41,11 +43,11 @@ pub struct Signature {
     /// The simulation version.
     pub version: u32,
     /// Events per trace entry, 0 = no trace.
-    pub stride: u64,
+    pub stride: usize,
     /// `trace[i]` is the rolling hash after event `(i + 1) * stride`.
     pub trace: Vec<u64>,
     /// The number of events
-    pub events: u64,
+    pub events: usize,
     /// The final output.
     pub value: u64,
 }
@@ -54,14 +56,18 @@ pub struct Signature {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Divergence {
     /// First and last event of the window containing the first visible difference.
-    pub first: u64,
-    pub last: u64,
+    pub first: usize,
+    /// The last event.
+    pub last: usize,
     /// Time and node of the most recent event of this run.
-    pub time_ns: u64,
+    pub time: SimTime,
+    /// The node which diverged.
     pub node: u32,
+    /// The kind of divergance
     pub kind: DivergenceKind,
 }
 
+/// The kind of divergence that occured in this run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DivergenceKind {
     /// A checkpoint differs.
@@ -76,20 +82,9 @@ pub enum DivergenceKind {
 
 /// Set a breakpoint here to stop at the first detected divergence.
 #[inline(never)]
+#[track_caller]
 fn signature_diverged(d: Divergence) -> ! {
     panic!("run signature diverged: {d:?}");
-}
-
-/// A message copy at its arrival time.
-#[derive(Debug, Clone, Copy)]
-pub struct Arrival {
-    /// `(owner node, owner seq, channel, endpoint id)`
-    pub receiver: (u32, u32, u64, u64),
-    pub src: Option<(u32, u32, u64, u64)>,
-    pub dst: Option<(u32, u32, u64, u64)>,
-    pub send_time_ns: u64,
-    pub kind: u16,
-    pub delivered: bool,
 }
 
 /// Fixed-width little-endian record, independent of `std::hash`.
@@ -113,16 +108,6 @@ impl Record {
         self.len += bytes.len();
     }
 
-    fn endpoint(&mut self, ep: Option<(u32, u32, u64, u64)>) {
-        self.put(&[ep.is_some() as u8]);
-        if let Some((node, seq, chan, id)) = ep {
-            self.put(&node.to_le_bytes());
-            self.put(&seq.to_le_bytes());
-            self.put(&chan.to_le_bytes());
-            self.put(&id.to_le_bytes());
-        }
-    }
-
     fn chain(&self, state: u64) -> u64 {
         xxh3_64_with_seed(&self.buf[..self.len], state)
     }
@@ -130,11 +115,11 @@ impl Record {
 
 pub(crate) struct SignatureRecorder {
     state: u64,
-    events: u64,
-    stride: u64,
+    events: usize,
+    stride: usize,
     trace: Vec<u64>,
     expected: Option<Signature>,
-    last: (u64, u32),
+    last: (SimTime, NodeId),
 }
 
 impl SignatureRecorder {
@@ -155,46 +140,40 @@ impl SignatureRecorder {
             stride: mode.stride(),
             trace: Vec::new(),
             expected,
-            last: (0, 0),
+            last: (SimTime::ZERO, 0),
         })
     }
 
     /// Call before an event is executed. `object` is the `seq` of the handler, if any.
-    pub(crate) fn event(&mut self, time_ns: u64, node: u32, object: Option<u32>, kind: u8) {
+    pub(crate) fn event(&mut self, time: SimTime, node: u32, object: Option<u32>, kind: u8) {
         let mut r = Record::new(TAG_EVENT);
-        r.put(&time_ns.to_le_bytes());
+        r.put(&time.0.to_le_bytes());
         r.put(&node.to_le_bytes());
-        r.put(&[object.is_some() as u8]);
+        r.put(&[u8::from(object.is_some())]);
         r.put(&object.unwrap_or(0).to_le_bytes());
         r.put(&[kind]);
         self.state = r.chain(self.state);
-        self.last = (time_ns, node);
-    }
-
-    /// Call for each message copy, during the event that delivers it.
-    pub(crate) fn arrival(&mut self, a: &Arrival) {
-        let mut r = Record::new(TAG_ARRIVAL);
-        r.endpoint(Some(a.receiver));
-        r.endpoint(a.src);
-        r.endpoint(a.dst);
-        r.put(&a.send_time_ns.to_le_bytes());
-        r.put(&a.kind.to_le_bytes());
-        r.put(&[a.delivered as u8]);
-        self.state = r.chain(self.state);
+        self.last = (time, node);
     }
 
     /// Call after an event has been executed.
-    pub(crate) fn event_done(&mut self) {
+    pub(crate) fn event_done(&mut self, mixin: u64) {
+        let mut record = Record::new(TAG_USER);
+        record.put(&mixin.to_le_bytes());
+        self.state = record.chain(self.state);
+
         self.events += 1;
-        if self.stride != 0 && self.events % self.stride == 0 {
+        if self.stride != 0 && self.events.is_multiple_of(self.stride) {
             self.trace.push(self.state);
         }
+
         let Some(e) = &self.expected else { return };
         if self.events > e.events {
             self.fail(self.events, self.events, DivergenceKind::Longer);
         }
-        if e.stride != 0 && self.events % e.stride == 0 {
-            let i = (self.events / e.stride - 1) as usize;
+
+        if e.stride != 0 && self.events.is_multiple_of(e.stride) {
+            let i = self.events / e.stride - 1;
             if e.trace.get(i).is_some_and(|&h| h != self.state) {
                 self.fail(
                     self.events - e.stride + 1,
@@ -213,17 +192,17 @@ impl SignatureRecorder {
             r.put(&draw.to_le_bytes());
             self.state = r.chain(self.state);
         }
+
         let mut end = Record::new(TAG_END);
         end.put(&self.events.to_le_bytes());
         let value = end.chain(self.state);
 
         if let Some(e) = &self.expected {
             // Events up to the last checkpoint are known to match.
-            let checked = if e.stride == 0 {
-                0
-            } else {
-                self.events / e.stride * e.stride
-            };
+            let checked = self
+                .events
+                .checked_div(e.stride)
+                .map_or(0, |n| n * e.stride);
             if self.events < e.events {
                 self.fail(checked + 1, e.events, DivergenceKind::Shorter);
             }
@@ -240,15 +219,50 @@ impl SignatureRecorder {
         }
     }
 
-    fn fail(&self, first: u64, last: u64, kind: DivergenceKind) -> ! {
-        let (time_ns, node) = self.last;
+    #[track_caller]
+    fn fail(&self, first: usize, last: usize, kind: DivergenceKind) -> ! {
+        let (time, node) = self.last;
         signature_diverged(Divergence {
             first,
             last,
-            time_ns,
+            time,
             node,
             kind,
         })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SigHasher(Xxh3);
+
+impl Hasher for SigHasher {
+    fn write(&mut self, b: &[u8]) {
+        self.0.update(b);
+    }
+    fn finish(&self) -> u64 {
+        self.0.digest()
+    }
+
+    // Overrides to be NE independent
+
+    fn write_u16(&mut self, v: u16) {
+        self.write(&v.to_le_bytes());
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.write(&v.to_le_bytes());
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.write(&v.to_le_bytes());
+    }
+    fn write_u128(&mut self, v: u128) {
+        self.write(&v.to_le_bytes());
+    }
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
+    }
+    fn write_isize(&mut self, v: isize) {
+        #[allow(clippy::cast_sign_loss)]
+        self.write_u64(v as i64 as u64);
     }
 }
 
@@ -260,22 +274,16 @@ mod tests {
     fn run(mode: SignatureKind, expected: Option<Signature>, times: &[u64]) -> Signature {
         let mut rec = SignatureRecorder::new(mode, expected).unwrap();
         for &t in times {
-            rec.event(t, 1, Some(0), 0);
-            rec.arrival(&Arrival {
-                receiver: (1, 0, 2, 3),
-                src: None,
-                dst: Some((1, 0, 2, 3)),
-                send_time_ns: t,
-                kind: 7,
-                delivered: true,
-            });
-            rec.event_done();
+            rec.event(SimTime(t), 1, Some(0), 0);
+            // stands in for whatever the event adds, such as an arrival
+            // world.mix_sig(&[7, (t % 256) as u8]);
+            rec.event_done(t as u64);
         }
         rec.finish([(1, 42)])
     }
 
-    fn every(n: u64) -> SignatureKind {
-        SignatureKind::Every(NonZeroU64::new(n).unwrap())
+    fn every(n: usize) -> SignatureKind {
+        SignatureKind::Every(NonZeroUsize::new(n).unwrap())
     }
 
     const BASE: [u64; 7] = [1, 2, 3, 4, 5, 6, 7];
@@ -333,7 +341,7 @@ mod tests {
 
     #[test]
     #[serial]
-    #[should_panic(expected = "first: 7, last: 7, time_ns: 70")]
+    #[should_panic(expected = "first: 7, last: 7, time: 70ns")]
     fn tail_after_last_checkpoint() {
         let e = run(every(3), None, &BASE);
         run(SignatureKind::Final, Some(e), &[1, 2, 3, 4, 5, 6, 70]);

@@ -3,6 +3,7 @@
 use std::{
     cell::RefCell,
     fmt,
+    hash::{Hash, Hasher},
     ops::Deref,
     path::PathBuf,
     sync::{
@@ -21,7 +22,7 @@ use rand::{
 use crate::{
     Error, Failure,
     node::{Node, NodePtr, UnwindBehaviour},
-    runtime::WorldOptions,
+    runtime::{SigHasher, WorldOptions},
     time::SimTime,
 };
 
@@ -49,6 +50,7 @@ pub struct World {
     pub(crate) t_now: AtomicU64,
     pub(crate) rng: RngBox,
     pub(crate) sched: Box<dyn Scheduler>,
+    pub(crate) sig: AtomicU64,
 }
 
 impl World {
@@ -74,6 +76,7 @@ impl World {
             t_now: AtomicU64::new(opts.start_time.0),
             rng: RngBox(Mutex::new(rng)),
             sched,
+            sig: AtomicU64::new(0),
         }
     }
 }
@@ -256,6 +259,14 @@ impl World {
     pub(crate) fn advance_time(&self, next: SimTime) {
         assert!(next >= self.now(), "cannot time travel");
         self.t_now.store(next.0, Ordering::Release);
+    }
+
+    /// Adds a value to the event signature.
+    pub fn add_to_sig(&self, h: &impl Hash) {
+        let mut hasher = SigHasher::default();
+        hasher.write_u64(self.sig.load(Ordering::Relaxed)); // chains onto earlier additions
+        h.hash(&mut hasher);
+        self.sig.store(hasher.finish(), Ordering::Relaxed);
     }
 
     /// Indicates whether this world is the process wide world.

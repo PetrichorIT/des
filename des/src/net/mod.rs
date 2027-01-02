@@ -61,7 +61,7 @@ pub struct SendId(u64);
 
 /// A channel indifier, simulation unique.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct ChannelId(ObjUID);
+pub struct ChannelId(pub(crate) ObjUID);
 
 /// Why a copy did not reach its receiver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -136,7 +136,7 @@ impl ChannelCore {
         self.ends.lock().unwrap().list.clone()
     }
 
-    fn is_attached(&self, ep: &Endpoint) -> bool {
+    pub(super) fn is_attached(&self, ep: &Endpoint) -> bool {
         find(&self.ends.lock().unwrap().list, ep).is_some()
     }
 }
@@ -409,7 +409,7 @@ impl<M: ?Sized> Channel<M> {
         self.endpoints().into_iter().filter(|e| e != of).collect()
     }
 
-    fn is_attached(&self, ep: &Endpoint) -> bool {
+    pub(crate) fn is_attached(&self, ep: &Endpoint) -> bool {
         self.core.is_attached(ep)
     }
 }
@@ -575,6 +575,10 @@ impl<M: ?Sized + Medium> Tx<M> {
                     }
 
                     tracing::trace!(target: "Rx", ?msg, dst=?ep, "received message");
+
+                    rx.node()
+                        .world()
+                        .add_to_sig(&(ep, msg.src, msg.dst, msg.send_time, msg.kind));
                     rx.receive(msg);
                 },
                 SimTime::now() + delay,
